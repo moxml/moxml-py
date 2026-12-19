@@ -15,7 +15,9 @@ import moxml
 
 
 DATASET = json.loads(
-    (Path(__file__).parent / "data" / "moxml-conformance.json").read_text()
+    (Path(__file__).parent / "data" / "moxml-conformance.json").read_text(
+        encoding="utf-8"
+    )
 )["cases"]
 
 
