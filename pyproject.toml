@@ -1,0 +1,30 @@
+[build-system]
+requires = ["maturin>=1.7,<2"]
+build-backend = "maturin"
+
+[project]
+name = "moxml"
+version = "0.1.0"
+description = "The moxml XML processing model — the Python runtime (PyO3 bindings over moxml-rs)"
+license = { text = "MIT" }
+requires-python = ">=3.10"
+keywords = ["xml", "xsd", "c14n", "serializer", "moxml"]
+classifiers = [
+  "Programming Language :: Rust",
+  "Programming Language :: Python :: Implementation :: CPython",
+  "Topic :: Text Processing :: Markup :: XML",
+]
+
+[project.urls]
+Homepage = "https://www.moxml.org"
+Documentation = "https://www.moxml.org/docs/python"
+Repository = "https://github.com/moxml/moxml-py"
+Rust = "https://github.com/moxml/moxml-rs"
+
+[tool.maturin]
+python-source = "python"
+module-name = "moxml._native"
+features = ["pyo3/extension-module"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
