@@ -119,9 +119,9 @@ checksum = "4566d79b1fa17cb1520b5ec00f8d8865b2121b8e2e27a6ebbac504f45d86eb36"
 
 [[package]]
 name = "moxml"
-version = "0.1.10"
+version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ad356177addf71c7221326f314ae678f89d29b364df6e7d2b348aac432c60a1e"
+checksum = "0f314de8aebe17c25752af06d0a72e4827be79d73f73973244fd40fb705c185c"
 dependencies = [
  "quick-xml",
  "regex",
@@ -131,7 +131,7 @@ dependencies = [
 
 [[package]]
 name = "moxml-py"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "moxml",
  "pyo3",
