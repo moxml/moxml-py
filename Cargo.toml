@@ -1,6 +1,6 @@
 [package]
 name = "moxml-py"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2021"
 rust-version = "1.85"
 license = "MIT"
@@ -17,7 +17,7 @@ crate-type = ["cdylib"]
 # The model lives in moxml-rs (crates.io): one implementation, bound
 # per language. The wasm-bindings feature is off — this is a native
 # extension, not a wasm target.
-moxml = { version = "0.1.10", default-features = false }
+moxml = { version = "0.1.11", default-features = false }
 pyo3 = { version = "0.30", features = ["extension-module", "abi3-py310"] }
 
 [profile.release]
