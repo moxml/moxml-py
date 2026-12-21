@@ -36,7 +36,7 @@ print(moxml.valid_lexical("xs:boolean", "true"))
 - `parse(xml, *, allow_doctype=False, max_entity_expansion=None, max_depth=None)`
   — parses under the safe default policy (DOCTYPE rejected); the
   defaults are the processing model's safety limits.
-- `Document` — `to_xml(xml_declaration=False, indent=None)`,
+- `Document` — `to_xml(xml_declaration=False, indent=None, expand_empty=True)`,
   `element_rows()` (one row per element in document order: ordinal,
   parent, depth, name, namespaces, attributes, ordered content),
   `canonicalize(with_comments=False)`, `canonical_digest(with_comments=False)`,

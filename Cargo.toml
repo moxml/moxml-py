@@ -1,6 +1,6 @@
 [package]
 name = "moxml-py"
-version = "0.1.2"
+version = "0.1.3"
 edition = "2021"
 rust-version = "1.85"
 license = "MIT"
@@ -18,7 +18,7 @@ crate-type = ["cdylib"]
 # per language. The wasm-bindings feature is off — this is a native
 # extension, not a wasm target; the strict wildcard admission face
 # needs quick-xml, which moxml-rs now gates behind strict-admission.
-moxml = { version = "0.1.12", default-features = false, features = ["strict-admission"] }
+moxml = { version = "0.1.14", default-features = false, features = ["strict-admission"] }
 pyo3 = { version = "0.30", features = ["extension-module", "abi3-py310"] }
 
 [profile.release]
