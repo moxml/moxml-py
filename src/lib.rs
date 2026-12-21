@@ -247,12 +247,18 @@ impl Document {
     }
 
     /// Serializes deterministically.
-    #[pyo3(signature = (*, xml_declaration=false, indent=None))]
-    fn to_xml(&self, xml_declaration: bool, indent: Option<usize>) -> PyResult<String> {
+    #[pyo3(signature = (*, xml_declaration=false, indent=None, expand_empty=true))]
+    fn to_xml(
+        &self,
+        xml_declaration: bool,
+        indent: Option<usize>,
+        expand_empty: bool,
+    ) -> PyResult<String> {
         self.inner
             .to_xml_with(&SerializeOptions {
                 xml_declaration,
                 indent,
+                expand_empty,
             })
             .map_err(doc_err)
     }

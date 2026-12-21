@@ -4,7 +4,7 @@ build-backend = "maturin"
 
 [project]
 name = "moxml"
-version = "0.1.2"
+version = "0.1.3"
 description = "The moxml XML processing model — the Python runtime (PyO3 bindings over moxml-rs)"
 license = { text = "MIT" }
 requires-python = ">=3.10"
