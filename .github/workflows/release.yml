@@ -36,13 +36,13 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # Linux GNU (manylinux2014) — maturin-action's pinned containers.
-          - { os: ubuntu-22.04, target: x86_64, manylinux: auto, dist: manylinux-x86_64, python_arch: host }
-          - { os: ubuntu-22.04, target: x86, manylinux: auto, dist: manylinux-i686, python_arch: host }
-          - { os: ubuntu-22.04, target: aarch64, manylinux: auto, dist: manylinux-aarch64, python_arch: host }
-          - { os: ubuntu-22.04, target: armv7, manylinux: auto, dist: manylinux-armv7l, python_arch: host }
-          - { os: ubuntu-22.04, target: ppc64le, manylinux: auto, dist: manylinux-ppc64le, python_arch: host }
-          - { os: ubuntu-22.04, target: s390x, manylinux: auto, dist: manylinux-s390x, python_arch: host }
+          # Linux GNU (manylinux2014) — pinned containers, pinned policy.
+          - { os: ubuntu-22.04, target: x86_64, manylinux: "2014", dist: manylinux-x86_64, python_arch: host }
+          - { os: ubuntu-22.04, target: x86, manylinux: "2014", dist: manylinux-i686, python_arch: host }
+          - { os: ubuntu-22.04, target: aarch64, manylinux: "2014", dist: manylinux-aarch64, python_arch: host }
+          - { os: ubuntu-22.04, target: armv7, manylinux: "2014", dist: manylinux-armv7l, python_arch: host }
+          - { os: ubuntu-22.04, target: ppc64le, manylinux: "2014", dist: manylinux-ppc64le, python_arch: host }
+          - { os: ubuntu-22.04, target: s390x, manylinux: "2014", dist: manylinux-s390x, python_arch: host }
           # Linux musl (musllinux_1_2) — maturin-action's musl containers.
           - { os: ubuntu-22.04, target: x86_64, manylinux: musllinux_1_2, dist: musllinux-x86_64, python_arch: host }
           - { os: ubuntu-22.04, target: x86, manylinux: musllinux_1_2, dist: musllinux-i686, python_arch: host }
