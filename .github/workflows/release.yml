@@ -17,10 +17,17 @@ name: release
 # whole supported CPython range (3.10+); the sdist is built once on linux
 # and rebuilds the crate from source on install. Each leg uploads a named
 # artifact; the final publish job downloads the set and ships it in one
-# Trusted-Publishing submission.
+# Trusted-Publishing submission. Dispatch with `publish: false` to build
+# the full matrix as a dry run without touching PyPI.
 
 on:
   workflow_dispatch:
+    inputs:
+      publish:
+        description: "Publish to PyPI after the builds (set false to dry-run the wheel matrix)"
+        required: false
+        type: boolean
+        default: true
 
 permissions: {}
 
@@ -91,6 +98,7 @@ jobs:
   publish:
     name: Publish to PyPI
     needs: [build, sdist]
+    if: inputs.publish
     runs-on: ubuntu-latest
     permissions:
       id-token: write
