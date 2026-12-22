@@ -20,6 +20,11 @@ name: release
 
 on:
   workflow_dispatch:
+  # Build-only rehearsal: a PR touching the release machinery runs the
+  # full wheel matrix; the publish job below stays dispatch-only.
+  pull_request:
+    paths:
+      - ".github/workflows/release.yml"
 
 permissions: {}
 
@@ -96,6 +101,7 @@ jobs:
   publish:
     name: Publish to PyPI
     needs: [build, sdist]
+    if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     permissions:
       id-token: write
