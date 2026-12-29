@@ -1,0 +1,1450 @@
+{
+  "schema": 1,
+  "generator": "moxml 0.6.88",
+  "cases": {
+    "roundtrip": [
+      {
+        "id": "empty-element",
+        "input": "<r/>",
+        "output": "<r></r>"
+      },
+      {
+        "id": "simple-text",
+        "input": "<r>hello</r>",
+        "output": "<r>hello</r>"
+      },
+      {
+        "id": "mixed-content",
+        "input": "<r>a<b/>c</r>",
+        "output": "<r>a<b></b>c</r>"
+      },
+      {
+        "id": "nested-elements",
+        "input": "<r><a><b/></a></r>",
+        "output": "<r><a><b></b></a></r>"
+      },
+      {
+        "id": "attributes",
+        "input": "<r a=\"1\" b=\"2\"/>",
+        "output": "<r a=\"1\" b=\"2\"></r>"
+      },
+      {
+        "id": "attr-escape-amp",
+        "input": "<r a=\"a &amp; b\"/>",
+        "output": "<r a=\"a &amp; b\"></r>"
+      },
+      {
+        "id": "attr-escape-lt-quote",
+        "input": "<r a='1 &lt; 2 \"q\"'/>",
+        "output": "<r a=\"1 &lt; 2 &quot;q&quot;\"></r>"
+      },
+      {
+        "id": "roundtrip-attr-charref",
+        "input": "<r a=\"x&#10;y&#9;z\"/>",
+        "output": "<r a=\"x&#10;y&#9;z\"></r>"
+      },
+      {
+        "id": "roundtrip-text-escape",
+        "input": "<r>1 &lt; 2 &amp; 3 &gt; 4</r>",
+        "output": "<r>1 &lt; 2 &amp; 3 &gt; 4</r>"
+      },
+      {
+        "id": "text-charref",
+        "input": "<r>&#65;&#233;&#x1F600;</r>",
+        "output": "<r>Aé😀</r>"
+      },
+      {
+        "id": "cdata",
+        "input": "<r><![CDATA[a < b & c]]></r>",
+        "output": "<r><![CDATA[a < b & c]]></r>"
+      },
+      {
+        "id": "empty-cdata",
+        "input": "<r><![CDATA[]]></r>",
+        "output": "<r><![CDATA[]]></r>"
+      },
+      {
+        "id": "cdata-with-element",
+        "input": "<r><![CDATA[a]]><b/></r>",
+        "output": "<r><![CDATA[a]]><b></b></r>"
+      },
+      {
+        "id": "comment",
+        "input": "<r><!-- note --><a/></r>",
+        "output": "<r><!-- note --><a></a></r>"
+      },
+      {
+        "id": "pi",
+        "input": "<r><?target data?><a/></r>",
+        "output": "<r><?target data?><a></a></r>"
+      },
+      {
+        "id": "pi-empty-data",
+        "input": "<r><?target?></r>",
+        "output": "<r><?target?></r>"
+      },
+      {
+        "id": "namespace-default",
+        "input": "<r xmlns=\"urn:x\"><a/></r>",
+        "output": "<r xmlns=\"urn:x\"><a></a></r>"
+      },
+      {
+        "id": "namespace-prefixed",
+        "input": "<r xmlns:p=\"urn:p\"><p:a p:k=\"v\"/></r>",
+        "output": "<r xmlns:p=\"urn:p\"><p:a p:k=\"v\"></p:a></r>"
+      },
+      {
+        "id": "namespace-nested-redecl",
+        "input": "<r xmlns:p=\"urn:1\"><p:a xmlns:p=\"urn:2\"/></r>",
+        "output": "<r xmlns:p=\"urn:1\"><p:a xmlns:p=\"urn:2\"></p:a></r>"
+      },
+      {
+        "id": "namespace-undeclare-default",
+        "input": "<r xmlns=\"urn:x\"><a xmlns=\"\"/></r>",
+        "output": "<r xmlns=\"urn:x\"><a xmlns=\"\"></a></r>"
+      },
+      {
+        "id": "namespace-attribute-default",
+        "input": "<r xmlns=\"urn:x\" a=\"1\"><a/></r>",
+        "output": "<r xmlns=\"urn:x\" a=\"1\"><a></a></r>"
+      },
+      {
+        "id": "roundtrip-entity-predefined",
+        "input": "<r>&amp;&lt;&gt;&quot;&apos;</r>",
+        "output": "<r>&amp;&lt;&gt;\"'</r>"
+      },
+      {
+        "id": "roundtrip-whitespace-preserved",
+        "input": "<r>  a  <b/>  c  </r>",
+        "output": "<r>  a  <b></b>  c  </r>"
+      },
+      {
+        "id": "utf8-text",
+        "input": "<r>café — naïve</r>",
+        "output": "<r>café — naïve</r>"
+      },
+      {
+        "id": "crlf-normalization",
+        "input": "<r>a\r\nb</r>",
+        "output": "<r>a\nb</r>"
+      },
+      {
+        "id": "ns-child-decl",
+        "input": "<r xmlns=\"urn:x\"><a xmlns:p=\"urn:p\"><p:b/></a></r>",
+        "output": "<r xmlns=\"urn:x\"><a xmlns:p=\"urn:p\"><p:b></p:b></a></r>"
+      },
+      {
+        "id": "attr-order-preserved",
+        "input": "<r z=\"1\" a=\"2\" m=\"3\"/>",
+        "output": "<r z=\"1\" a=\"2\" m=\"3\"></r>"
+      },
+      {
+        "id": "comment-pi-mixed",
+        "input": "<r><!--a--><?p x?><c/><!--b--></r>",
+        "output": "<r><!--a--><?p x?><c></c><!--b--></r>"
+      },
+      {
+        "id": "text-apos",
+        "input": "<r>it&apos;s</r>",
+        "output": "<r>it's</r>"
+      },
+      {
+        "id": "nested-ns-redecl",
+        "input": "<r xmlns=\"urn:a\"><a xmlns=\"urn:b\"><b/></a></r>",
+        "output": "<r xmlns=\"urn:a\"><a xmlns=\"urn:b\"><b></b></a></r>"
+      }
+    ],
+    "xpath": [
+      {
+        "id": "xpath-main-1",
+        "xml": "<r><a id=\"1\">x</a><a id=\"2\">y</a><b/></r>",
+        "expression": "//a",
+        "result": {
+          "type": "nodeset",
+          "nodes": [
+            {
+              "path": "/r/a[1]",
+              "kind": "element",
+              "value": "x"
+            },
+            {
+              "path": "/r/a[2]",
+              "kind": "element",
+              "value": "y"
+            }
+          ]
+        }
+      },
+      {
+        "id": "xpath-main-2",
+        "xml": "<r><a id=\"1\">x</a><a id=\"2\">y</a><b/></r>",
+        "expression": "//a[2]",
+        "result": {
+          "type": "nodeset",
+          "nodes": [
+            {
+              "path": "/r/a[2]",
+              "kind": "element",
+              "value": "y"
+            }
+          ]
+        }
+      },
+      {
+        "id": "xpath-main-3",
+        "xml": "<r><a id=\"1\">x</a><a id=\"2\">y</a><b/></r>",
+        "expression": "//a[2]/text()",
+        "result": {
+          "type": "nodeset",
+          "nodes": [
+            {
+              "path": "/r/a[2]/text()[1]",
+              "kind": "text",
+              "value": "y"
+            }
+          ]
+        }
+      },
+      {
+        "id": "xpath-main-4",
+        "xml": "<r><a id=\"1\">x</a><a id=\"2\">y</a><b/></r>",
+        "expression": "//a[@id='2']",
+        "result": {
+          "type": "nodeset",
+          "nodes": [
+            {
+              "path": "/r/a[2]",
+              "kind": "element",
+              "value": "y"
+            }
+          ]
+        }
+      },
+      {
+        "id": "xpath-main-5",
+        "xml": "<r><a id=\"1\">x</a><a id=\"2\">y</a><b/></r>",
+        "expression": "//a | //b",
+        "result": {
+          "type": "nodeset",
+          "nodes": [
+            {
+              "path": "/r/a[1]",
+              "kind": "element",
+              "value": "x"
+            },
+            {
+              "path": "/r/a[2]",
+              "kind": "element",
+              "value": "y"
+            },
+            {
+              "path": "/r/b[1]",
+              "kind": "element",
+              "value": ""
+            }
+          ]
+        }
+      },
+      {
+        "id": "xpath-main-6",
+        "xml": "<r><a id=\"1\">x</a><a id=\"2\">y</a><b/></r>",
+        "expression": "//*",
+        "result": {
+          "type": "nodeset",
+          "nodes": [
+            {
+              "path": "/r",
+              "kind": "element",
+              "value": "xy"
+            },
+            {
+              "path": "/r/a[1]",
+              "kind": "element",
+              "value": "x"
+            },
+            {
+              "path": "/r/a[2]",
+              "kind": "element",
+              "value": "y"
+            },
+            {
+              "path": "/r/b[1]",
+              "kind": "element",
+              "value": ""
+            }
+          ]
+        }
+      },
+      {
+        "id": "xpath-main-7",
+        "xml": "<r><a id=\"1\">x</a><a id=\"2\">y</a><b/></r>",
+        "expression": "//a[position()=last()]/text()",
+        "result": {
+          "type": "nodeset",
+          "nodes": [
+            {
+              "path": "/r/a[2]/text()[1]",
+              "kind": "text",
+              "value": "y"
+            }
+          ]
+        }
+      },
+      {
+        "id": "xpath-main-8",
+        "xml": "<r><a id=\"1\">x</a><a id=\"2\">y</a><b/></r>",
+        "expression": "count(//a)",
+        "result": {
+          "type": "number",
+          "value": 2
+        }
+      },
+      {
+        "id": "xpath-main-9",
+        "xml": "<r><a id=\"1\">x</a><a id=\"2\">y</a><b/></r>",
+        "expression": "count(//*)",
+        "result": {
+          "type": "number",
+          "value": 4
+        }
+      },
+      {
+        "id": "xpath-main-10",
+        "xml": "<r><a id=\"1\">x</a><a id=\"2\">y</a><b/></r>",
+        "expression": "count(//a/@id)",
+        "result": {
+          "type": "number",
+          "value": 2
+        }
+      },
+      {
+        "id": "xpath-main-11",
+        "xml": "<r><a id=\"1\">x</a><a id=\"2\">y</a><b/></r>",
+        "expression": "string(//a[2])",
+        "result": {
+          "type": "string",
+          "value": "y"
+        }
+      },
+      {
+        "id": "xpath-main-12",
+        "xml": "<r><a id=\"1\">x</a><a id=\"2\">y</a><b/></r>",
+        "expression": "string(//a[2]/@id)",
+        "result": {
+          "type": "string",
+          "value": "2"
+        }
+      },
+      {
+        "id": "xpath-main-13",
+        "xml": "<r><a id=\"1\">x</a><a id=\"2\">y</a><b/></r>",
+        "expression": "string(//a[@id='1'])",
+        "result": {
+          "type": "string",
+          "value": "x"
+        }
+      },
+      {
+        "id": "xpath-main-14",
+        "xml": "<r><a id=\"1\">x</a><a id=\"2\">y</a><b/></r>",
+        "expression": "boolean(//a[@id='2'])",
+        "result": {
+          "type": "boolean",
+          "value": true
+        }
+      },
+      {
+        "id": "xpath-main-15",
+        "xml": "<r><a id=\"1\">x</a><a id=\"2\">y</a><b/></r>",
+        "expression": "boolean(//c)",
+        "result": {
+          "type": "boolean",
+          "value": false
+        }
+      },
+      {
+        "id": "xpath-main-16",
+        "xml": "<r><a id=\"1\">x</a><a id=\"2\">y</a><b/></r>",
+        "expression": "number(//a[1]/@id)",
+        "result": {
+          "type": "number",
+          "value": 1
+        }
+      },
+      {
+        "id": "xpath-main-17",
+        "xml": "<r><a id=\"1\">x</a><a id=\"2\">y</a><b/></r>",
+        "expression": "sum(//a/@id)",
+        "result": {
+          "type": "number",
+          "value": 3
+        }
+      },
+      {
+        "id": "xpath-main-18",
+        "xml": "<r><a id=\"1\">x</a><a id=\"2\">y</a><b/></r>",
+        "expression": "string-length(//a[2])",
+        "result": {
+          "type": "number",
+          "value": 1
+        }
+      },
+      {
+        "id": "xpath-main-19",
+        "xml": "<r><a id=\"1\">x</a><a id=\"2\">y</a><b/></r>",
+        "expression": "normalize-space(//a[2])",
+        "result": {
+          "type": "string",
+          "value": "y"
+        }
+      },
+      {
+        "id": "xpath-main-20",
+        "xml": "<r><a id=\"1\">x</a><a id=\"2\">y</a><b/></r>",
+        "expression": "name(//a[2])",
+        "result": {
+          "type": "string",
+          "value": "a"
+        }
+      },
+      {
+        "id": "xpath-main-21",
+        "xml": "<r><a id=\"1\">x</a><a id=\"2\">y</a><b/></r>",
+        "expression": "local-name(/*)",
+        "result": {
+          "type": "string",
+          "value": "r"
+        }
+      },
+      {
+        "id": "xpath-main-22",
+        "xml": "<r><a id=\"1\">x</a><a id=\"2\">y</a><b/></r>",
+        "expression": "string(//b)",
+        "result": {
+          "type": "string",
+          "value": ""
+        }
+      },
+      {
+        "id": "xpath-main-23",
+        "xml": "<r><a id=\"1\">x</a><a id=\"2\">y</a><b/></r>",
+        "expression": "concat(//a[1], //a[2])",
+        "result": {
+          "type": "string",
+          "value": "xy"
+        }
+      },
+      {
+        "id": "xpath-main-24",
+        "xml": "<r><a id=\"1\">x</a><a id=\"2\">y</a><b/></r>",
+        "expression": "contains(//a[2], 'y')",
+        "result": {
+          "type": "boolean",
+          "value": true
+        }
+      },
+      {
+        "id": "xpath-main-25",
+        "xml": "<r><a id=\"1\">x</a><a id=\"2\">y</a><b/></r>",
+        "expression": "substring(//a[2], 1, 1)",
+        "result": {
+          "type": "string",
+          "value": "y"
+        }
+      },
+      {
+        "id": "xpath-main-26",
+        "xml": "<r><a id=\"1\">x</a><a id=\"2\">y</a><b/></r>",
+        "expression": "starts-with(//a[1], 'x')",
+        "result": {
+          "type": "boolean",
+          "value": true
+        }
+      },
+      {
+        "id": "xpath-ns-27",
+        "xml": "<r xmlns:p=\"urn:p\"><p:a id=\"1\">x</p:a><p:a id=\"2\">y</p:a></r>",
+        "expression": "count(//*[local-name()='a'])",
+        "result": {
+          "type": "number",
+          "value": 2
+        }
+      },
+      {
+        "id": "xpath-ns-28",
+        "xml": "<r xmlns:p=\"urn:p\"><p:a id=\"1\">x</p:a><p:a id=\"2\">y</p:a></r>",
+        "expression": "name(//*[local-name()='a'])",
+        "result": {
+          "type": "string",
+          "value": "p:a"
+        }
+      },
+      {
+        "id": "xpath-ns-29",
+        "xml": "<r xmlns:p=\"urn:p\"><p:a id=\"1\">x</p:a><p:a id=\"2\">y</p:a></r>",
+        "expression": "local-name(//*[local-name()='a'])",
+        "result": {
+          "type": "string",
+          "value": "a"
+        }
+      },
+      {
+        "id": "xpath-ns-30",
+        "xml": "<r xmlns:p=\"urn:p\"><p:a id=\"1\">x</p:a><p:a id=\"2\">y</p:a></r>",
+        "expression": "namespace-uri(//*[local-name()='a'])",
+        "result": {
+          "type": "string",
+          "value": "urn:p"
+        }
+      },
+      {
+        "id": "xpath-ns-31",
+        "xml": "<r xmlns:p=\"urn:p\"><p:a id=\"1\">x</p:a><p:a id=\"2\">y</p:a></r>",
+        "expression": "namespace-uri(/*)",
+        "result": {
+          "type": "string",
+          "value": ""
+        }
+      },
+      {
+        "id": "xpath-ns-32",
+        "xml": "<r xmlns:p=\"urn:p\"><p:a id=\"1\">x</p:a><p:a id=\"2\">y</p:a></r>",
+        "expression": "count(//text())",
+        "result": {
+          "type": "number",
+          "value": 2
+        }
+      },
+      {
+        "id": "xpath-ns-33",
+        "xml": "<r xmlns:p=\"urn:p\"><p:a id=\"1\">x</p:a><p:a id=\"2\">y</p:a></r>",
+        "expression": "string(//*[local-name()='a'][2])",
+        "result": {
+          "type": "string",
+          "value": "y"
+        }
+      },
+      {
+        "id": "xpath-ns-34",
+        "xml": "<r xmlns:p=\"urn:p\"><p:a id=\"1\">x</p:a><p:a id=\"2\">y</p:a></r>",
+        "expression": "//*[local-name()='a']",
+        "result": {
+          "type": "nodeset",
+          "nodes": [
+            {
+              "path": "/r/p:a[1]",
+              "kind": "element",
+              "value": "x"
+            },
+            {
+              "path": "/r/p:a[2]",
+              "kind": "element",
+              "value": "y"
+            }
+          ]
+        }
+      },
+      {
+        "id": "xpath-ns-35",
+        "xml": "<r xmlns:p=\"urn:p\"><p:a id=\"1\">x</p:a><p:a id=\"2\">y</p:a></r>",
+        "expression": "//text()",
+        "result": {
+          "type": "nodeset",
+          "nodes": [
+            {
+              "path": "/r/p:a[1]/text()[1]",
+              "kind": "text",
+              "value": "x"
+            },
+            {
+              "path": "/r/p:a[2]/text()[1]",
+              "kind": "text",
+              "value": "y"
+            }
+          ]
+        }
+      },
+      {
+        "id": "xpath-misc-36",
+        "xml": "<r><!--c--><a><![CDATA[raw]]></a><?pi d?></r>",
+        "expression": "//comment()",
+        "result": {
+          "type": "nodeset",
+          "nodes": [
+            {
+              "path": "/r/comment()[1]",
+              "kind": "comment",
+              "value": "c"
+            }
+          ]
+        }
+      },
+      {
+        "id": "xpath-misc-37",
+        "xml": "<r><!--c--><a><![CDATA[raw]]></a><?pi d?></r>",
+        "expression": "//processing-instruction()",
+        "result": {
+          "type": "nodeset",
+          "nodes": [
+            {
+              "path": "/r/processing-instruction()[1]",
+              "kind": "processing_instruction",
+              "value": "d"
+            }
+          ]
+        }
+      },
+      {
+        "id": "xpath-misc-38",
+        "xml": "<r><!--c--><a><![CDATA[raw]]></a><?pi d?></r>",
+        "expression": "//a/text()",
+        "result": {
+          "type": "nodeset",
+          "nodes": [
+            {
+              "path": "/r/a[1]/text()[1]",
+              "kind": "text",
+              "value": "raw"
+            }
+          ]
+        }
+      },
+      {
+        "id": "xpath-misc-39",
+        "xml": "<r><!--c--><a><![CDATA[raw]]></a><?pi d?></r>",
+        "expression": "count(//comment())",
+        "result": {
+          "type": "number",
+          "value": 1
+        }
+      },
+      {
+        "id": "xpath-misc-40",
+        "xml": "<r><!--c--><a><![CDATA[raw]]></a><?pi d?></r>",
+        "expression": "count(//processing-instruction())",
+        "result": {
+          "type": "number",
+          "value": 1
+        }
+      },
+      {
+        "id": "xpath-misc-41",
+        "xml": "<r><!--c--><a><![CDATA[raw]]></a><?pi d?></r>",
+        "expression": "string(//comment())",
+        "result": {
+          "type": "string",
+          "value": "c"
+        }
+      },
+      {
+        "id": "xpath-misc-42",
+        "xml": "<r><!--c--><a><![CDATA[raw]]></a><?pi d?></r>",
+        "expression": "string(//processing-instruction())",
+        "result": {
+          "type": "string",
+          "value": "d"
+        }
+      },
+      {
+        "id": "xpath-misc-43",
+        "xml": "<r><!--c--><a><![CDATA[raw]]></a><?pi d?></r>",
+        "expression": "count(//*)",
+        "result": {
+          "type": "number",
+          "value": 2
+        }
+      },
+      {
+        "id": "xpath-text-44",
+        "xml": "<r> a <b>b</b> c </r>",
+        "expression": "//text()",
+        "result": {
+          "type": "nodeset",
+          "nodes": [
+            {
+              "path": "/r/text()[1]",
+              "kind": "text",
+              "value": " a "
+            },
+            {
+              "path": "/r/b[1]/text()[1]",
+              "kind": "text",
+              "value": "b"
+            },
+            {
+              "path": "/r/text()[2]",
+              "kind": "text",
+              "value": " c "
+            }
+          ]
+        }
+      },
+      {
+        "id": "xpath-text-45",
+        "xml": "<r> a <b>b</b> c </r>",
+        "expression": "string(/r)",
+        "result": {
+          "type": "string",
+          "value": " a b c "
+        }
+      },
+      {
+        "id": "xpath-text-46",
+        "xml": "<r> a <b>b</b> c </r>",
+        "expression": "concat(string(//b), '-')",
+        "result": {
+          "type": "string",
+          "value": "b-"
+        }
+      },
+      {
+        "id": "xpath-text-47",
+        "xml": "<r> a <b>b</b> c </r>",
+        "expression": "count(//b)",
+        "result": {
+          "type": "number",
+          "value": 1
+        }
+      },
+      {
+        "id": "xpath-three-48",
+        "xml": "<r><a>1</a><a>2</a><a>3</a></r>",
+        "expression": "//a[last()]",
+        "result": {
+          "type": "nodeset",
+          "nodes": [
+            {
+              "path": "/r/a[3]",
+              "kind": "element",
+              "value": "3"
+            }
+          ]
+        }
+      },
+      {
+        "id": "xpath-three-49",
+        "xml": "<r><a>1</a><a>2</a><a>3</a></r>",
+        "expression": "//a[2]",
+        "result": {
+          "type": "nodeset",
+          "nodes": [
+            {
+              "path": "/r/a[2]",
+              "kind": "element",
+              "value": "2"
+            }
+          ]
+        }
+      },
+      {
+        "id": "xpath-three-50",
+        "xml": "<r><a>1</a><a>2</a><a>3</a></r>",
+        "expression": "sum(//a)",
+        "result": {
+          "type": "number",
+          "value": 6
+        }
+      },
+      {
+        "id": "xpath-three-51",
+        "xml": "<r><a>1</a><a>2</a><a>3</a></r>",
+        "expression": "count(//a[position()<3])",
+        "result": {
+          "type": "number",
+          "value": 2
+        }
+      },
+      {
+        "id": "xpath-attrs-52",
+        "xml": "<r><a id=\"1\" class=\"x\">x</a><a id=\"2\" class=\"y\">y</a></r>",
+        "expression": "string(//@class)",
+        "result": {
+          "type": "string",
+          "value": "x"
+        }
+      },
+      {
+        "id": "xpath-attrs-53",
+        "xml": "<r><a id=\"1\" class=\"x\">x</a><a id=\"2\" class=\"y\">y</a></r>",
+        "expression": "count(//@*)",
+        "result": {
+          "type": "number",
+          "value": 4
+        }
+      },
+      {
+        "id": "xpath-attrs-54",
+        "xml": "<r><a id=\"1\" class=\"x\">x</a><a id=\"2\" class=\"y\">y</a></r>",
+        "expression": "sum(//a/@id)",
+        "result": {
+          "type": "number",
+          "value": 3
+        }
+      },
+      {
+        "id": "xpath-attrs-55",
+        "xml": "<r><a id=\"1\" class=\"x\">x</a><a id=\"2\" class=\"y\">y</a></r>",
+        "expression": "name(//a[1]/@id)",
+        "result": {
+          "type": "string",
+          "value": "id"
+        }
+      },
+      {
+        "id": "xpath-attrs-56",
+        "xml": "<r><a id=\"1\" class=\"x\">x</a><a id=\"2\" class=\"y\">y</a></r>",
+        "expression": "boolean(//a[@class='y'])",
+        "result": {
+          "type": "boolean",
+          "value": true
+        }
+      }
+    ],
+    "c14n": [
+      {
+        "id": "attr-order",
+        "input": "<r b=\"2\" a=\"1\"/>",
+        "with_comments": false,
+        "canonical": "<r a=\"1\" b=\"2\"></r>",
+        "digest": "c26e858d13007de4510422bd23a80bd7fd6bababd661a242586896ab2fae7023"
+      },
+      {
+        "id": "ns-rewrite",
+        "input": "<n:r xmlns:n=\"urn:n\" xmlns:m=\"urn:m\"><n:a m:k=\"v\"/></n:r>",
+        "with_comments": false,
+        "canonical": "<n:r xmlns:m=\"urn:m\" xmlns:n=\"urn:n\"><n:a m:k=\"v\"></n:a></n:r>",
+        "digest": "202f8ba33d850a2ece9658fa8e1daee4f8fedb738222609533bb6cefc33a551b"
+      },
+      {
+        "id": "ns-hoist",
+        "input": "<r xmlns=\"urn:x\"><a xmlns=\"urn:y\"/></r>",
+        "with_comments": false,
+        "canonical": "<r xmlns=\"urn:x\"><a xmlns=\"urn:y\"></a></r>",
+        "digest": "6e5734495fd6bd34a68210a8955fe82c775c9e2bdc22edf198c0461726bc5ecf"
+      },
+      {
+        "id": "ns-undeclare",
+        "input": "<r xmlns=\"urn:x\"><a xmlns=\"\"/></r>",
+        "with_comments": false,
+        "canonical": "<r xmlns=\"urn:x\"><a xmlns=\"\"></a></r>",
+        "digest": "4d1db675d248e92377fa8e857ffc5b7be8c406f99aaa5d05b1c0df709803bb13"
+      },
+      {
+        "id": "text-escape",
+        "input": "<r>1 &lt; 2 &amp; 3 &gt; 4</r>",
+        "with_comments": false,
+        "canonical": "<r>1 &lt; 2 &amp; 3 &gt; 4</r>",
+        "digest": "53ba484f2c58f50ac9a37c773e4457e2f0894c382a4d249a6525dd2ca837e5b1"
+      },
+      {
+        "id": "cdata-to-text",
+        "input": "<r><![CDATA[<raw> & data]]></r>",
+        "with_comments": false,
+        "canonical": "<r>&lt;raw&gt; &amp; data</r>",
+        "digest": "9fad45c7a7b8cd8b3b8df81c526726b3b17962b5f7197766d7c3173f6e0d52bb"
+      },
+      {
+        "id": "comment-drop",
+        "input": "<r><!--c--><a/></r>",
+        "with_comments": false,
+        "canonical": "<r><a></a></r>",
+        "digest": "5b21927aeb9385d7f268b52b9053243dbbd1f512744fca4205d91f48a72b5d72"
+      },
+      {
+        "id": "comment-keep",
+        "input": "<r><!--c--><a/></r>",
+        "with_comments": true,
+        "canonical": "<r><!--c--><a></a></r>",
+        "digest": "21e68625f5bfcbdced7a2d54a7324bda8d6a708698cbae2478d0cd7f2fb1b229"
+      },
+      {
+        "id": "comment-multiline",
+        "input": "<r><!--hello\nworld--><a/></r>",
+        "with_comments": true,
+        "canonical": "<r><!--hello\nworld--><a></a></r>",
+        "digest": "99f0111c0456a63f15ea7423469bebd08a6ab408941f4eb9f18e6d7f9be6119a"
+      },
+      {
+        "id": "comment-pi-order",
+        "input": "<r><!--a--><?pi x?><!--b--><c/></r>",
+        "with_comments": true,
+        "canonical": "<r><!--a--><?pi x?><!--b--><c></c></r>",
+        "digest": "bd5d87a0418dfa901fa82f72d0a48fca9fa2599aaad3d2c5b9eb02785421badb"
+      },
+      {
+        "id": "pi-keep",
+        "input": "<r><?pi data?><a/></r>",
+        "with_comments": false,
+        "canonical": "<r><?pi data?><a></a></r>",
+        "digest": "4f0b31035e3fed54d2b26a50dbf69a2efd087e6595c5529110ca7d9c24a18d0b"
+      },
+      {
+        "id": "pi-empty",
+        "input": "<r><?pi?><a/></r>",
+        "with_comments": false,
+        "canonical": "<r><?pi?><a></a></r>",
+        "digest": "299b9a7f192e57c6c4e6f5ec4995ed356625a1c806ed3f81b079d1b6b776af0d"
+      },
+      {
+        "id": "empty-elements",
+        "input": "<r><a/><b></b></r>",
+        "with_comments": false,
+        "canonical": "<r><a></a><b></b></r>",
+        "digest": "eacfbc7b1629d31d5d115eb7e1a0c9a50d8a6abd02d74ada81331477ff7485cd"
+      },
+      {
+        "id": "whitespace-preserved",
+        "input": "<r>  x  <a/>  y  </r>",
+        "with_comments": false,
+        "canonical": "<r>  x  <a></a>  y  </r>",
+        "digest": "4a20c9a1ce329fe453b095685ef1731c00f531f81d67fde0974eed2ae794e80e"
+      },
+      {
+        "id": "attr-quote-norm",
+        "input": "<r a='single \"double\"'/>",
+        "with_comments": false,
+        "canonical": "<r a=\"single &quot;double&quot;\"></r>",
+        "digest": "27611bb337b68ecc404d62e4727850b9daf85300700a037dda251524a41f7af1"
+      },
+      {
+        "id": "attr-charref",
+        "input": "<r a=\"x&#10;y&#9;z\"/>",
+        "with_comments": false,
+        "canonical": "<r a=\"x&#xA;y&#x9;z\"></r>",
+        "digest": "b7c914316a928a5c8761b99736b7b642b2ba3e8d422a0ba1c9b92a85452b8da0"
+      },
+      {
+        "id": "attr-amp-lt",
+        "input": "<r a=\"a &amp; b &lt; c\"/>",
+        "with_comments": false,
+        "canonical": "<r a=\"a &amp; b &lt; c\"></r>",
+        "digest": "5cc5a11f19772da6f7c21de221d2144a46b1ddcef34aa65529732f2bb32d1b4c"
+      },
+      {
+        "id": "utf8-high",
+        "input": "<r>café — naïve</r>",
+        "with_comments": false,
+        "canonical": "<r>café — naïve</r>",
+        "digest": "6f84a79d24a27ea5e1b5adf91d47e35708cb2dd3c50e0fc0a06b531544c831c7"
+      },
+      {
+        "id": "nested-ns-default",
+        "input": "<r xmlns=\"urn:a\"><c:b xmlns:c=\"urn:c\"><d xmlns=\"urn:d\"/></c:b></r>",
+        "with_comments": false,
+        "canonical": "<r xmlns=\"urn:a\"><c:b xmlns:c=\"urn:c\"><d xmlns=\"urn:d\"></d></c:b></r>",
+        "digest": "7d049de9d95bca62ad2cc0b64d7154f6360c17907b6426a15db5dec0bf2bd5b1"
+      },
+      {
+        "id": "mixed-attrs-ns",
+        "input": "<r xmlns:p=\"urn:p\" p:a=\"1\" b=\"2\" xmlns:q=\"urn:q\" q:c=\"3\"/>",
+        "with_comments": false,
+        "canonical": "<r xmlns:p=\"urn:p\" xmlns:q=\"urn:q\" b=\"2\" p:a=\"1\" q:c=\"3\"></r>",
+        "digest": "4769aeef32c49138b6d3a92972d1006c8803ee59d398623ada32c624b4188721"
+      },
+      {
+        "id": "entity-predefined",
+        "input": "<r>&amp;&lt;&gt;&quot;&apos;</r>",
+        "with_comments": false,
+        "canonical": "<r>&amp;&lt;&gt;\"'</r>",
+        "digest": "b1e56887850d4c57f15eb2cf431b89eec8aa27ce4b472371de0353b742a8a086"
+      },
+      {
+        "id": "crlf-text",
+        "input": "<r>a\r\nb</r>",
+        "with_comments": false,
+        "canonical": "<r>a\nb</r>",
+        "digest": "e5e357b9294e9cff4ec0ee805d6be0e13df34ea6c3cf8eeb1269099de00b192d"
+      },
+      {
+        "id": "namespace-default-attr",
+        "input": "<r xmlns=\"urn:x\" a=\"1\"><a/></r>",
+        "with_comments": false,
+        "canonical": "<r xmlns=\"urn:x\" a=\"1\"><a></a></r>",
+        "digest": "e5e36399535cee18eebaf26a4900c7ec9bb426a728c092668507695a2eeb61b2"
+      },
+      {
+        "id": "xml-declaration",
+        "input": "<?xml version=\"1.0\"?><r/>",
+        "with_comments": false,
+        "canonical": "<r></r>",
+        "digest": "20d13f6a6d17add4bb57119c483c110df7677045f874667a018ab2702e2f6247"
+      },
+      {
+        "id": "doc-comment-keep",
+        "input": "<!-- lead --><r/><!-- trail -->",
+        "with_comments": true,
+        "canonical": "<!-- lead -->\n<r></r>\n<!-- trail -->",
+        "digest": "2df23211ee4e428779df374d802a9f3253976231d5df9f2df3c31d9623a5d365"
+      },
+      {
+        "id": "doc-comment-drop",
+        "input": "<!-- lead --><r/><!-- trail -->",
+        "with_comments": false,
+        "canonical": "<r></r>",
+        "digest": "20d13f6a6d17add4bb57119c483c110df7677045f874667a018ab2702e2f6247"
+      }
+    ],
+    "error_taxonomy": [
+      {
+        "id": "unclosed-element",
+        "input": "<r><c>",
+        "code": "malformed"
+      },
+      {
+        "id": "mismatched-end-tag",
+        "input": "<a></b>",
+        "code": "mismatched_tag"
+      },
+      {
+        "id": "bad-nesting",
+        "input": "<r><a><b></a></b></r>",
+        "code": "mismatched_tag"
+      },
+      {
+        "id": "invalid-name",
+        "input": "<1a/>",
+        "code": "malformed"
+      },
+      {
+        "id": "empty-input",
+        "input": "",
+        "code": "empty_document"
+      },
+      {
+        "id": "two-roots",
+        "input": "<a/><b/>",
+        "code": "malformed"
+      },
+      {
+        "id": "unterminated-comment",
+        "input": "<a><!--",
+        "code": "malformed"
+      },
+      {
+        "id": "unclosed-root-comment",
+        "input": "<r><!--",
+        "code": "malformed"
+      },
+      {
+        "id": "unterminated-cdata",
+        "input": "<a><![CDATA[x</a>",
+        "code": "malformed"
+      },
+      {
+        "id": "unterminated-attribute",
+        "input": "<a x=\"1/>",
+        "code": "malformed"
+      },
+      {
+        "id": "unterminated-pi",
+        "input": "<r><?pi",
+        "code": "malformed"
+      },
+      {
+        "id": "mismatched-quotes",
+        "input": "<r a=\"1'>",
+        "code": "malformed"
+      }
+    ],
+    "entity_namespace": [
+      {
+        "id": "ns-default",
+        "xml": "<r xmlns=\"urn:x\"><a/><b xmlns=\"urn:y\"><c/></b><d xmlns=\"\"/></r>",
+        "elements": [
+          {
+            "path": "/r",
+            "name": "r",
+            "namespace": "urn:x",
+            "text": ""
+          },
+          {
+            "path": "/r/a[1]",
+            "name": "a",
+            "namespace": "urn:x",
+            "text": ""
+          },
+          {
+            "path": "/r/b[1]",
+            "name": "b",
+            "namespace": "urn:y",
+            "text": ""
+          },
+          {
+            "path": "/r/b[1]/c[1]",
+            "name": "c",
+            "namespace": "urn:y",
+            "text": ""
+          },
+          {
+            "path": "/r/d[1]",
+            "name": "d",
+            "namespace": null,
+            "text": ""
+          }
+        ],
+        "attributes": []
+      },
+      {
+        "id": "ns-prefixed-redeclare",
+        "xml": "<r xmlns:p=\"urn:p\"><p:a p:k=\"v\"/><b xmlns:p=\"urn:q\"><p:c/></b></r>",
+        "elements": [
+          {
+            "path": "/r",
+            "name": "r",
+            "namespace": null,
+            "text": ""
+          },
+          {
+            "path": "/r/p:a[1]",
+            "name": "p:a",
+            "namespace": "urn:p",
+            "text": ""
+          },
+          {
+            "path": "/r/b[1]",
+            "name": "b",
+            "namespace": null,
+            "text": ""
+          },
+          {
+            "path": "/r/b[1]/p:c[1]",
+            "name": "p:c",
+            "namespace": "urn:q",
+            "text": ""
+          }
+        ],
+        "attributes": [
+          {
+            "owner": "/r/p:a[1]",
+            "name": "k",
+            "namespace": "urn:p",
+            "value": "v"
+          }
+        ]
+      },
+      {
+        "id": "entity-ns-undeclare",
+        "xml": "<r xmlns=\"urn:x\"><a xmlns=\"\"><b/></a></r>",
+        "elements": [
+          {
+            "path": "/r",
+            "name": "r",
+            "namespace": "urn:x",
+            "text": ""
+          },
+          {
+            "path": "/r/a[1]",
+            "name": "a",
+            "namespace": null,
+            "text": ""
+          },
+          {
+            "path": "/r/a[1]/b[1]",
+            "name": "b",
+            "namespace": null,
+            "text": ""
+          }
+        ],
+        "attributes": []
+      },
+      {
+        "id": "attr-no-default-ns",
+        "xml": "<r xmlns=\"urn:x\" a=\"1\"><a p:k=\"2\" xmlns:p=\"urn:p\"/></r>",
+        "elements": [
+          {
+            "path": "/r",
+            "name": "r",
+            "namespace": "urn:x",
+            "text": ""
+          },
+          {
+            "path": "/r/a[1]",
+            "name": "a",
+            "namespace": "urn:x",
+            "text": ""
+          }
+        ],
+        "attributes": [
+          {
+            "owner": "/r",
+            "name": "a",
+            "namespace": null,
+            "value": "1"
+          },
+          {
+            "owner": "/r/a[1]",
+            "name": "k",
+            "namespace": "urn:p",
+            "value": "2"
+          }
+        ]
+      },
+      {
+        "id": "entities-builtin-text",
+        "xml": "<r>&amp;&lt;&gt;&quot;&apos;</r>",
+        "elements": [
+          {
+            "path": "/r",
+            "name": "r",
+            "namespace": null,
+            "text": "&<>\"'"
+          }
+        ],
+        "attributes": []
+      },
+      {
+        "id": "entities-builtin-attr",
+        "xml": "<r a=\"&amp;&lt;&gt;&quot;&apos;\"/>",
+        "elements": [
+          {
+            "path": "/r",
+            "name": "r",
+            "namespace": null,
+            "text": ""
+          }
+        ],
+        "attributes": [
+          {
+            "owner": "/r",
+            "name": "a",
+            "namespace": null,
+            "value": "&<>\"'"
+          }
+        ]
+      },
+      {
+        "id": "entities-numeric",
+        "xml": "<r>&#65;&#233;&#x1F600;&#x41;</r>",
+        "elements": [
+          {
+            "path": "/r",
+            "name": "r",
+            "namespace": null,
+            "text": "Aé😀A"
+          }
+        ],
+        "attributes": []
+      },
+      {
+        "id": "entities-numeric-attr",
+        "xml": "<r a=\"&#65;&#x42;\"/>",
+        "elements": [
+          {
+            "path": "/r",
+            "name": "r",
+            "namespace": null,
+            "text": ""
+          }
+        ],
+        "attributes": [
+          {
+            "owner": "/r",
+            "name": "a",
+            "namespace": null,
+            "value": "AB"
+          }
+        ]
+      },
+      {
+        "id": "entities-cr",
+        "xml": "<r>a&#xD;b</r>",
+        "elements": [
+          {
+            "path": "/r",
+            "name": "r",
+            "namespace": null,
+            "text": "a\rb"
+          }
+        ],
+        "attributes": []
+      },
+      {
+        "id": "entities-crlf",
+        "xml": "<r>a\r\nb</r>",
+        "elements": [
+          {
+            "path": "/r",
+            "name": "r",
+            "namespace": null,
+            "text": "a\nb"
+          }
+        ],
+        "attributes": []
+      },
+      {
+        "id": "attr-whitespace-normalization",
+        "xml": "<r a=\"x&#10;y&#9;z\" b=\"x\ny\tz\"/>",
+        "elements": [
+          {
+            "path": "/r",
+            "name": "r",
+            "namespace": null,
+            "text": ""
+          }
+        ],
+        "attributes": [
+          {
+            "owner": "/r",
+            "name": "a",
+            "namespace": null,
+            "value": "x\ny\tz"
+          },
+          {
+            "owner": "/r",
+            "name": "b",
+            "namespace": null,
+            "value": "x y z"
+          }
+        ]
+      },
+      {
+        "id": "entities-attribute-mixed",
+        "xml": "<r a=\"&lt;&amp;&gt;\">&lt;text&gt;</r>",
+        "elements": [
+          {
+            "path": "/r",
+            "name": "r",
+            "namespace": null,
+            "text": "<text>"
+          }
+        ],
+        "attributes": [
+          {
+            "owner": "/r",
+            "name": "a",
+            "namespace": null,
+            "value": "<&>"
+          }
+        ]
+      },
+      {
+        "id": "ns-xml-prefix",
+        "xml": "<r xml:lang=\"en\"><a xml:space=\"preserve\">x</a></r>",
+        "elements": [
+          {
+            "path": "/r",
+            "name": "r",
+            "namespace": null,
+            "text": "x"
+          },
+          {
+            "path": "/r/a[1]",
+            "name": "a",
+            "namespace": null,
+            "text": "x"
+          }
+        ],
+        "attributes": [
+          {
+            "owner": "/r",
+            "name": "lang",
+            "namespace": "http://www.w3.org/XML/1998/namespace",
+            "value": "en"
+          },
+          {
+            "owner": "/r/a[1]",
+            "name": "space",
+            "namespace": "http://www.w3.org/XML/1998/namespace",
+            "value": "preserve"
+          }
+        ]
+      },
+      {
+        "id": "entities-cdata",
+        "xml": "<r>a<![CDATA[b&c]]>d</r>",
+        "elements": [
+          {
+            "path": "/r",
+            "name": "r",
+            "namespace": null,
+            "text": "ab&cd"
+          }
+        ],
+        "attributes": []
+      },
+      {
+        "id": "ns-nested-same",
+        "xml": "<r xmlns:p=\"urn:p\"><a xmlns:p=\"urn:p\"><p:b/></a></r>",
+        "elements": [
+          {
+            "path": "/r",
+            "name": "r",
+            "namespace": null,
+            "text": ""
+          },
+          {
+            "path": "/r/a[1]",
+            "name": "a",
+            "namespace": null,
+            "text": ""
+          },
+          {
+            "path": "/r/a[1]/p:b[1]",
+            "name": "p:b",
+            "namespace": "urn:p",
+            "text": ""
+          }
+        ],
+        "attributes": []
+      },
+      {
+        "id": "entity-attr-order",
+        "xml": "<r z=\"1\" a=\"2\" p:m=\"3\" xmlns:p=\"urn:p\"/>",
+        "elements": [
+          {
+            "path": "/r",
+            "name": "r",
+            "namespace": null,
+            "text": ""
+          }
+        ],
+        "attributes": [
+          {
+            "owner": "/r",
+            "name": "z",
+            "namespace": null,
+            "value": "1"
+          },
+          {
+            "owner": "/r",
+            "name": "a",
+            "namespace": null,
+            "value": "2"
+          },
+          {
+            "owner": "/r",
+            "name": "m",
+            "namespace": "urn:p",
+            "value": "3"
+          }
+        ]
+      },
+      {
+        "id": "entities-nbsp",
+        "xml": "<r>&#160;</r>",
+        "elements": [
+          {
+            "path": "/r",
+            "name": "r",
+            "namespace": null,
+            "text": " "
+          }
+        ],
+        "attributes": []
+      },
+      {
+        "id": "text-amp",
+        "xml": "<r>a&amp;b</r>",
+        "elements": [
+          {
+            "path": "/r",
+            "name": "r",
+            "namespace": null,
+            "text": "a&b"
+          }
+        ],
+        "attributes": []
+      }
+    ]
+  }
+}
