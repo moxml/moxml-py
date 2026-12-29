@@ -77,12 +77,17 @@ rsa_key = moxml.Key.from_pem(open("key.pem").read())  # RSA-SHA256 is the defaul
   default policy and accepts the same keyword overrides.
 - `Document` — `to_xml(xml_declaration=False, indent=None, expand_empty=True)`,
   `element_rows()` (one row per element in document order: ordinal,
-  parent, depth, name, namespaces, attributes, ordered content),
+  parent, depth, name, namespaces, attributes, ordered content, plus
+  source `span` and `attribute_spans` when parsed),
   `canonicalize(with_comments=False)`, `canonical_digest(with_comments=False)`,
   and the node handle layer (`root()`, `name(node)`, `attributes(node)`,
   `namespace_declarations(node)`, `parent(node)`, `children(node)`,
   `text(node)`, `append_element`, `append_text`, `append_cdata`,
   `set_attribute`, `declare_namespace`) plus `Document.with_root(name)`.
+- `MoxmlError` — the base for every model failure (a `ValueError`
+  subclass). Parse failures carry 1-based `line`/`column` and the byte
+  `offset` of the problem (`None` when the failure is not positional).
+  All new XML parse paths raise it with the same attributes.
 - `canonicalize_xml` / `canonical_digest_xml` — inclusive C14N and the
   lowercase SHA-256 canonical digest (the `Canon.digest_xml` shape).
 - Model faces: `valid_lexical` / `lexical_names` (the XSD builtin
@@ -179,6 +184,56 @@ rsa_key = moxml.Key.from_pem(open("key.pem").read())  # RSA-SHA256 is the defaul
   (`Document.sign` returns the signature model summary: `id`,
   `signature_method`, `canonicalization_method`, `references` with
   `digest_value` and `transforms`, and `signature_value` bytes).
+
+## Source spans and diagnostics
+
+Positions are 1-based: `line` splits on `\n` and `column` counts
+Unicode scalar values from the line start; byte offsets and spans are
+half-open ranges into the bytes passed to `parse` (a leading UTF-8 BOM
+counts as input bytes).
+
+```python
+import moxml
+
+try:
+    moxml.parse("<a>\n  <b>\n</a>")
+except moxml.MoxmlError as exc:
+    assert (exc.line, exc.column, exc.offset) == (3, 4, 13)
+
+xml = '<r xmlns:p="urn:p" a="1"><p:b>hi</p:b><c/></r>'
+doc = moxml.parse(xml)
+root = doc.root()
+doc.node_span(root)                  # (0, len(xml))
+doc.node_source_span(root)           # {"full": ..., "start_tag": ..., "end_tag": ..., "self_closing": False}
+doc.start_tag_span(root)             # (0, ...)
+doc.attribute_value_span(root, "a")  # byte range of the attribute value
+doc.attribute_spans(root)            # [(start, end)] aligned with attributes()
+row = doc.element_rows()[0]
+row["span"], row["attribute_spans"]  # source ranges on the row contract
+```
+
+- `Document.node_span(node)` → `(start, end)` or `None`;
+  `node_source_span(node)` → `{"full", "start_tag", "end_tag",
+  "self_closing"}` or `None`; `start_tag_span`, `end_tag_span`,
+  `attribute_spans`, `attribute_value_span` mirror the moxml-rs
+  `Document` span API (tuple ranges).
+- `element_rows()` rows include `span` (full byte range or `None` for
+  built documents) and `attribute_spans` (aligned with `attributes`).
+- Parse-error positions are computed in the binding to the same
+  contract as `moxml::document::line_column` (the published moxml 0.1.19
+  crate does not expose the helper yet); the values match moxml-rs.
+
+Cross-runtime capability matrix (1-based line/column; byte spans are
+half-open ranges into the bytes passed to the parser):
+
+| Location face | moxml-rs | moxml-py | moxml-ruby | moxml-ts |
+|---|---|---|---|---|
+| Parse error line/column | `Error::line_column(source)` | `MoxmlError.line` / `.column` | `ParseError#line` / `#column` where engine reports | `ParseError.line` / `.column` |
+| Parse error byte offset | `Error::offset()` | `MoxmlError.offset` | `ParseError#offset` where engine reports | `ParseError.offset` |
+| Recover diagnostics | `ParseDiagnostic.line` / `.column` | — | `parse_diagnostics` entries with `:line` / `:column` where engine reports | — |
+| Node full byte spans | `Document::node_span` / `node_source_span` / `attribute_spans`; `ElementRow.span` | `Document.node_span` / `node_source_span` / `attribute_spans`; `element_rows()` `span` / `attribute_spans` | `Node#source_span` nil (`source_spans: false` capability gate) | not exposed |
+| Node start byte offset | `Document::start_tag_span` | `Document.start_tag_span` | `Node#byte_offset` (leptris only) | not exposed |
+| Validation findings | XSD `line`/`column`/`path`/`span`; Schematron `location`; RELAX NG `line`/`column` | XSD/RELAX NG dicts `line`/`column`/`path` | XSD `line`/`column`/`path` where engine reports | `Schema.validate` returns string rows only |
 
 ## Conformance
 

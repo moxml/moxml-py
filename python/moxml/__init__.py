@@ -1,5 +1,9 @@
 """moxml — the serializer engine for XML, JSON, TOML and YAML.
 
+Every model failure is `MoxmlError` (a `ValueError` subclass); parse
+failures carry 1-based `line`/`column` and the byte `offset` of the
+problem.
+
 The Python runtime binds the moxml processing model (moxml-rs) through
 PyO3: one committed answer to every semantic question — document
 order, namespaces, serialization shapes, canonical XML and canonical
@@ -14,6 +18,7 @@ from ._native import (
     EntityRegistry,
     IterParse,
     Key,
+    MoxmlError,
     Node,
     Reader,
     RelaxNgSchema,
@@ -46,6 +51,7 @@ __all__ = [
     "EntityRegistry",
     "IterParse",
     "Key",
+    "MoxmlError",
     "Node",
     "Reader",
     "RelaxNgSchema",
