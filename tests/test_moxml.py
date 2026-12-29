@@ -248,3 +248,470 @@ def test_conformance_c14n():
     assert len(rows) >= 14
     for row in rows:
         assert moxml.canonicalize_xml(row["input"]) == row["canonical"], row
+
+
+# -- XPath / CSS -------------------------------------------------------
+
+
+def test_xpath_nodeset_and_scalar_results():
+    doc = moxml.parse(
+        '<r xmlns:p="urn:p"><a id="1">x</a><p:b>y</p:b><a id="2">z</a></r>'
+    )
+
+    nodes = doc.xpath("//a")
+    assert nodes.kind == "nodeset"
+    assert nodes.is_nodeset()
+    assert len(nodes) == 2
+    assert bool(nodes) is True
+    assert [entry.name for entry in nodes.nodes] == ["a", "a"]
+    assert [entry.kind for entry in nodes.nodes] == ["element", "element"]
+    assert [entry.value for entry in nodes.nodes] == ["x", "z"]
+    assert all(entry.node is not None and entry.owner is None for entry in nodes.nodes)
+    assert nodes.string_value() == "x"
+    assert nodes.number_value() != nodes.number_value()  # NaN: "x" is not a number
+    assert [entry.name for entry in nodes] == ["a", "a"]
+
+    count = doc.xpath("count(//a)")
+    assert count.kind == "number"
+    assert count.number == 2.0
+    assert count.value == 2.0
+    assert count.number_value() == 2.0
+    assert count.bool_value() is True
+    assert count.string_value() == "2"
+
+    text = doc.xpath("string(//a)")
+    assert text.kind == "string"
+    assert text.string == "x"
+    assert text.value == "x"
+    assert text.bool_value() is True
+
+    flag = doc.xpath("boolean(//missing)")
+    assert flag.kind == "boolean"
+    assert flag.boolean is False
+    assert flag.value is False
+    assert bool(flag) is False
+
+    empty = doc.xpath("//missing")
+    assert empty.kind == "nodeset"
+    assert len(empty) == 0
+    assert bool(empty) is False
+    assert empty.value == []
+
+
+def test_xpath_namespaces_variables_and_attributes():
+    doc = moxml.parse(
+        '<r xmlns:p="urn:p"><a id="1">x</a><p:b>y</p:b><a id="2">z</a></r>'
+    )
+    bound = doc.xpath("//p:b", namespaces={"p": "urn:p"})
+    assert [entry.name for entry in bound.nodes] == ["b"]
+
+    second = doc.xpath("//a[position() = $pos]", variables={"pos": 2})
+    assert [entry.value for entry in second.nodes] == ["z"]
+
+    attrs = doc.xpath("//@id")
+    assert attrs.kind == "nodeset"
+    assert all(entry.kind == "attribute" for entry in attrs.nodes)
+    assert all(entry.node is None and entry.owner is not None for entry in attrs.nodes)
+    assert [entry.value for entry in attrs.nodes] == ["1", "2"]
+
+    with pytest.raises(TypeError):
+        doc.xpath("$x", variables={"x": object()})
+    with pytest.raises(ValueError):
+        doc.xpath("//[")
+
+
+def test_xpath_document_helpers_and_module_function():
+    doc = moxml.parse('<r><a id="x">1</a><a>2</a></r>')
+    assert [doc.name(node) for node in doc.xpath_elements("//a")] == ["a", "a"]
+    assert doc.name(doc.at_xpath("//a")) == "a"
+    assert doc.at_xpath("//missing") is None
+
+    root = doc.root()
+    scoped = doc.xpath_from(root, ".//a")
+    assert len(scoped) == 2
+
+    result = moxml.xpath("<r><a>1</a><a>2</a></r>", "//a")
+    assert result.kind == "nodeset"
+    assert [entry.value for entry in result.nodes] == ["1", "2"]
+    assert moxml.xpath("<r><a>1</a></r>", "count(//a)").number == 1.0
+
+    with pytest.raises(ValueError):
+        moxml.xpath('<!DOCTYPE r [<!ENTITY e "x">]><r>&e;</r>', "//r")
+    with pytest.raises(TypeError):
+        moxml.xpath(42, "//r")
+
+
+def test_xpath_result_scalar_iteration_errors():
+    result = moxml.xpath("<r/>", "count(//r)")
+    with pytest.raises(TypeError):
+        len(result)
+    with pytest.raises(TypeError):
+        iter(result)
+
+
+def test_css_selectors():
+    doc = moxml.parse('<r><a id="x">1</a><a>2</a><div><a>3</a></div></r>')
+    assert [doc.name(node) for node in doc.css("a")] == ["a", "a", "a"]
+    assert doc.name(doc.at_css("a#x")) == "a"
+    assert doc.at_css("missing") is None
+    root = doc.root()
+    assert len(doc.css_from(root, "a")) == 3
+    assert doc.at_css_from(root, "div > a") is not None
+    value = doc.css_value("a")
+    assert value.kind == "nodeset"
+    assert len(value) == 3
+    assert moxml.css_to_xpath("a > b") == "//a/b"
+    assert moxml.css_to_xpath("a > b", absolute=False) == ".//a/b"
+    with pytest.raises(ValueError):
+        doc.css("   ")
+
+
+# -- HTML --------------------------------------------------------------
+
+
+def test_parse_html_and_to_html():
+    doc = moxml.parse_html("<!DOCTYPE html><html><body><p>hi<br></body></html>")
+    assert doc.to_html() == (
+        "<html><head></head><body><p>hi<br></p></body></html>"
+    )
+    assert moxml.to_html(doc) == doc.to_html()
+    assert "<br/>" in doc.to_html(xhtml=True)
+
+    parsed = moxml.Document.parse_html("<p>a<b>b</b></p>")
+    assert "<html><head></head><body><p>a<b>b</b></p></body></html>" == (
+        parsed.to_html()
+    )
+    node = parsed.xpath_elements("//p")[0]
+    assert parsed.to_html(node) == "<p>a<b>b</b></p>"
+    with pytest.raises(ValueError):
+        parsed.to_html(node, xhtml=True)
+    with pytest.raises(TypeError):
+        moxml.to_html(node)
+    with pytest.raises(ValueError):
+        moxml.parse_html("<p>x</p>", mode="unknown")
+
+
+def test_parse_html4_lane():
+    doc = moxml.parse_html("<html><body><p>x</body></html>", mode="html4")
+    assert "<p>x</p>" in doc.to_html()
+
+
+# -- XSD ---------------------------------------------------------------
+
+NOTE_XSD = """<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+  <xs:element name="note" type="t_note"/>
+  <xs:complexType name="t_note">
+    <xs:sequence>
+      <xs:element name="to" type="xs:string"/>
+    </xs:sequence>
+  </xs:complexType>
+</xs:schema>"""
+
+
+def test_xsd_schema_validate_and_findings():
+    schema = moxml.XsdSchema(NOTE_XSD)
+    assert schema.declarations >= 2
+    assert schema.version == "1.0"
+    assert schema.valid("<note><to>x</to></note>") is True
+    assert schema.validate("<note><to>x</to></note>") == []
+    assert schema.valid(moxml.parse("<note><to>x</to></note>")) is True
+
+    findings = schema.validate("<note><wrong/></note>")
+    assert findings
+    assert all(
+        set(finding) == {"message", "line", "column", "path"}
+        for finding in findings
+    )
+    assert any("wrong" in finding["message"] for finding in findings)
+    assert schema.valid("<note><wrong/></note>") is False
+
+
+def test_xsd_validate_function_and_errors():
+    assert moxml.xsd_validate("<note><to>x</to></note>", NOTE_XSD) == []
+    compiled = moxml.XsdSchema(NOTE_XSD)
+    assert moxml.xsd_validate("<note><to>x</to></note>", compiled) == []
+    assert moxml.xsd_validate("<note><wrong/></note>", compiled)
+
+    with pytest.raises(ValueError):
+        moxml.XsdSchema("<root/>")
+    with pytest.raises(ValueError):
+        moxml.xsd_validate(
+            '<!DOCTYPE note [<!ENTITY e "x">]><note><to>&e;</to></note>',
+            NOTE_XSD,
+        )
+    with pytest.raises(TypeError):
+        moxml.xsd_validate("<note><to>x</to></note>", 42)
+
+
+# -- RELAX NG ----------------------------------------------------------
+
+NOTE_RNG = """<element name="note" xmlns="http://relaxng.org/ns/structure/1.0">
+  <element name="to"><text/></element>
+</element>"""
+
+
+def test_relaxng_schema_validate_and_findings():
+    schema = moxml.RelaxNgSchema(NOTE_RNG)
+    assert schema.valid("<note><to>x</to></note>") is True
+    assert schema.validate("<note><to>x</to></note>") == []
+    assert schema.valid(moxml.parse("<note><to>x</to></note>")) is True
+
+    findings = schema.validate("<note><bogus/></note>")
+    assert findings
+    assert all(
+        set(finding) == {"line", "column", "message", "formatted"}
+        for finding in findings
+    )
+    assert any("bogus" in finding["message"] for finding in findings)
+    assert schema.valid("<note><bogus/></note>") is False
+
+
+def test_relaxng_validate_function_and_errors():
+    assert moxml.relaxng_validate("<note><to>x</to></note>", NOTE_RNG) == []
+    compiled = moxml.RelaxNgSchema(NOTE_RNG)
+    assert moxml.relaxng_validate("<note><bogus/></note>", compiled)
+    with pytest.raises(ValueError):
+        moxml.RelaxNgSchema("<not-rng")
+    with pytest.raises(ValueError):
+        moxml.relaxng_validate(
+            '<!DOCTYPE note [<!ENTITY e "x">]><note><to>&e;</to></note>',
+            NOTE_RNG,
+        )
+
+
+# -- SAX / pull streaming ----------------------------------------------
+
+
+def test_sax_events_stream():
+    events = moxml.sax_events(
+        '<r xmlns:p="urn:p"><a p:k="v">t</a><!--c--></r>'
+    )
+    kinds = [event["event"] for event in events]
+    assert kinds[0] == "start_document"
+    assert kinds[-1] == "end_document"
+    assert "start_element" in kinds
+    assert "end_element" in kinds
+    assert "characters" in kinds
+    assert "comment" in kinds
+
+    start = next(
+        event
+        for event in events
+        if event["event"] == "start_element" and event["name"] == "r"
+    )
+    assert start["attributes"] == []
+    assert start["namespaces"] == [{"prefix": "p", "uri": "urn:p"}]
+
+    child = next(
+        event
+        for event in events
+        if event["event"] == "start_element" and event["name"] == "a"
+    )
+    assert child["attributes"] == [{"name": "p:k", "value": "v"}]
+    text = next(event for event in events if event["event"] == "characters")
+    assert text["text"] == "t"
+
+    doc = moxml.parse("<r><a/></r>")
+    assert [e["event"] for e in moxml.sax_events(doc)][0] == "start_document"
+
+
+def test_reader_pull_stream():
+    reader = moxml.Reader('<r><a x="1">t</a><b/></r>')
+    assert reader.TYPE_ELEMENT == 1
+    assert reader.TYPE_TEXT == 3
+    assert reader.TYPE_END_ELEMENT == 15
+
+    seen = []
+    while reader.read():
+        seen.append(
+            (
+                reader.node_type,
+                reader.name,
+                reader.value,
+                reader.node_depth,
+                reader.empty_element,
+            )
+        )
+        if reader.element() and reader.name == "a":
+            assert reader.attribute("x") == "1"
+            assert reader.attributes() == [{"name": "x", "value": "1"}]
+            assert reader.attribute_pairs() == [("x", "1")]
+            assert reader.outer_xml() == '<a x="1">t</a>'
+    assert (reader.TYPE_ELEMENT, "r", None, 0, False) in seen
+    assert (reader.TYPE_TEXT, None, "t", 1, False) in seen
+    assert (reader.TYPE_END_ELEMENT, "a", None, 1, False) in seen
+    assert (reader.TYPE_ELEMENT, "b", None, 1, True) in seen
+    assert reader.is_done() is True
+
+    doc = moxml.parse("<r><a/></r>")
+    doc_reader = doc.reader()
+    assert doc_reader.read() is True
+    assert doc_reader.name == "r"
+    with pytest.raises(ValueError):
+        moxml.Reader('<!DOCTYPE r [<!ENTITY e "x">]><r>&e;</r>')
+
+
+def test_iterparse_modes_and_node_handles():
+    top = list(moxml.iterparse("<a><b><c/></b><d/></a>"))
+    assert [(entry["name"], entry["depth"]) for entry in top] == [
+        ("b", 1),
+        ("d", 1),
+    ]
+    assert top[0]["outer_xml"] == "<b><c></c></b>"
+    assert top[0]["qname"] == "b"
+
+    full = list(moxml.iterparse("<a><b><c/></b><d/></a>", mode="full_document"))
+    assert [(entry["name"], entry["depth"]) for entry in full] == [
+        ("c", 2),
+        ("b", 1),
+        ("d", 1),
+        ("a", 0),
+    ]
+
+    iterator = moxml.iterparse("<a><b/></a>")
+    assert iterator.mode == "top_level"
+    assert next(iterator)["name"] == "b"
+    with pytest.raises(StopIteration):
+        next(iterator)
+
+    doc = moxml.parse('<r xmlns:p="urn:p"><p:a>1</p:a></r>')
+    entries = list(doc.iterparse())
+    assert [(entry["name"], entry["qname"]) for entry in entries] == [("a", "p:a")]
+    assert doc.name(entries[0]["node"]) == "p:a"
+
+    with pytest.raises(ValueError):
+        list(moxml.iterparse("<r/>", mode="nope"))
+    with pytest.raises(ValueError):
+        list(moxml.iterparse('<!DOCTYPE r [<!ENTITY e "x">]><r>&e;</r>'))
+
+
+# -- XML Signature -----------------------------------------------------
+
+TEST_RSA_PRIVATE_PEM = """-----BEGIN PRIVATE KEY-----
+MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC0XuxUwZRB7ddJ
+jF7fSxovYZG4s5A7LwvAjhsobhbz05nutdF9kskT0Oi7SQMULYEyx2thrkY1EXPJ
+iKJDzefhwneldhclpAcMQNhzliNXMF9EVsn4aTgaeL94J0JVE1Vnzj0yNwByyrvB
+BxrMpLHMCGYHRRycXhk1SN4AFWT25vZ+DxLf29Wd2Anx8N/bHaThHx8xBW5LtE5G
+WRdBVkbdjUxIjVDeXVK2Kal0FQHYW2iN5rmBZti8Mvg2/9dR1sJvdIK06ScpitJv
+gtvolzpjhdzbmh3oK/Q0kxfm1AOVgf2UGrsl6ijmoiUx9+R5fsw94h6/ZTwZOWnf
+q2QFPoWHAgMBAAECggEANczKeU10R2YF/S4dbkUcfl1/9bO5pa2Wt8yrVRfhSMEo
+/QbGgcoyp/J8OMDCZlZcXyUUZoJw9otKGibjH45fR/uVbIkYxmVypLkC1xdFW1BW
+Wi/49luMHHk/wzsSkgW+R8RAhKXbQGIwNpdD6x6E2fL3W9vFeO6oXjhp32SCRRKF
+EXS1dUjUQMtfj/iR9qvnHvhCEnQ1oR4eTRPWwPr8GBWPVU0gHfy7kqswRVhRS0Oi
+j3SKnrxx8guEyFcOTFRW2HpaCc5oAk6g/Uarm0NiaTv62sq3nY/8bu7+0FmDhPqu
+e8cnEjEMP3VykBv+GceVkwhUyzyCYXKqqXNJySMpIQKBgQD+m+hlAi8VnB+1q67r
+GfexuzbHJ7aq7SCDRqaK0KJh23VgZTYmtE02p4TY0qm7tk3rt5yext86Wa2o25ep
+X40m++wj6QVYrqHr5GmYoM+wzgJJxYK6zk9sV1xKvdYuGNIfs5uUys3rwDpDtjNz
+gAJxSZfbyteJ4dUqfzmdytOE3QKBgQC1Wy/cTedLiT30rrWYJlRWo8tPQLMulPSA
+T1hl7WfsguI8T+0fBKZTfLfy71vJQV23Qcr+c2eabGbxVHEnqx2dlp09DyUbAOzx
+fioRBNiXuDaRsCG6Q53afNXQ41ES2SsHOl2xDQEf3F17eL98/+grdc952/fo075m
+Fj5Kfe2rswKBgCQXYaf/2UDM8snD3nXBJpVxHmC4xnIQTw2M1ErVLE+G1mqlrjlq
+UY+vy2sY4aqUOxNw4ai4NCiHUdCf4C3IN7ARAfZNL87UYmuX40gZc5dyfGyMrO1i
+FWwcLh8CLfw21IJd6W38GZiTlS7IAx8aRD5e2kHzzP3kn1z4z+gIOleZAoGBAKYB
+oF/S18PnDtVpD0UE4PKl4DbdjKc5Jk5FUy+KDzUJ4bk/mFhqUy3c3iz8OVKSCQz0
+prIgRVevntONbj7XfbaA5dG8iUScpkewKyWFABZxQ1I8ncL4nggfeUFKsy3DqIVn
+QdgNhVf6yX96Wh47yfPuVUrAtb9kA8dC2SYq+2HNAoGAOOWJ84R/VQdwD4JgSFG0
+sjbm+s+JghZFP7K4jvQyqZFzDGfEJVz7ucTnj7cl5XmDUsCTJ8BDtj5CH15IFg2h
+d1tFk77/NTWemmcXGAq5/7MSxNO3bBe53X4T73TeKH9cmaaDE/iooFu8M0jsPTtw
+Yt+r6gAS54zrrEfFZixildw=
+-----END PRIVATE KEY-----"""
+
+TEST_RSA_PUBLIC_PEM = """-----BEGIN PUBLIC KEY-----
+MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAtF7sVMGUQe3XSYxe30sa
+L2GRuLOQOy8LwI4bKG4W89OZ7rXRfZLJE9Dou0kDFC2BMsdrYa5GNRFzyYiiQ83n
+4cJ3pXYXJaQHDEDYc5YjVzBfRFbJ+Gk4Gni/eCdCVRNVZ849MjcAcsq7wQcazKSx
+zAhmB0UcnF4ZNUjeABVk9ub2fg8S39vVndgJ8fDf2x2k4R8fMQVuS7RORlkXQVZG
+3Y1MSI1Q3l1StimpdBUB2Ftojea5gWbYvDL4Nv/XUdbCb3SCtOknKYrSb4Lb6Jc6
+Y4Xc25od6Cv0NJMX5tQDlYH9lBq7Jeoo5qIlMffkeX7MPeIev2U8GTlp36tkBT6F
+hwIDAQAB
+-----END PUBLIC KEY-----"""
+
+HMAC_SHA256 = "http://www.w3.org/2001/04/xmldsig-more#hmac-sha256"
+
+
+def test_hmac_sign_verify_round_trip():
+    key = moxml.Key.hmac(b"secret")
+    signed = moxml.sign_xml(
+        "<r><a>1</a></r>", key, signature_method=HMAC_SHA256, signature_id="sig-1"
+    )
+    assert "<ds:Signature" in signed
+    assert 'Id="sig-1"' in signed
+
+    result = moxml.verify_signature(signed, key)
+    assert result["valid"] is True
+    assert result["signature_count"] == 1
+    single = result["signatures"][0]
+    assert single["id"] == "sig-1"
+    assert single["valid"] is True
+    assert single["signature_valid"] is True
+    assert single["error"] is None
+    reference = single["references"][0]
+    assert reference["uri"] == ""
+    assert reference["valid"] is True
+    assert reference["expected"] == reference["computed"]
+    assert reference["digest_method"] == "http://www.w3.org/2001/04/xmlenc#sha256"
+
+
+def test_signature_detects_tampering_and_wrong_key():
+    key = moxml.Key.hmac("secret")
+    signed = moxml.sign_xml(
+        "<r><a>1</a></r>", key, signature_method=HMAC_SHA256
+    )
+    tampered = signed.replace("<a>1</a>", "<a>2</a>")
+    result = moxml.verify_signature(tampered, key)
+    assert result["valid"] is False
+    assert result["signatures"][0]["references"][0]["valid"] is False
+
+    wrong = moxml.verify_signature(signed, moxml.Key.hmac("wrong"))
+    assert wrong["valid"] is False
+    assert wrong["signatures"][0]["signature_valid"] is False
+
+
+def test_rsa_sign_verify_and_standalone_signature():
+    private = moxml.Key.from_pem(TEST_RSA_PRIVATE_PEM)
+    public = moxml.Key.from_pem(TEST_RSA_PUBLIC_PEM)
+    signed = moxml.sign_xml("<r><a>1</a></r>", private, signature_id="rsa-1")
+    assert 'Id="rsa-1"' in signed
+    result = moxml.verify_signature(signed, public)
+    assert result["valid"] is True
+    assert result["signatures"][0]["signature_valid"] is True
+    assert moxml.verify_signature(signed.replace("<a>1</a>", "<a>2</a>"), public)[
+        "valid"
+    ] is False
+
+    standalone = moxml.sign_xml("<r><a>1</a></r>", private, attach=False)
+    assert standalone.startswith("<ds:Signature")
+    assert "SignedInfo" in standalone
+
+
+def test_document_sign_methods():
+    key = moxml.Key.hmac(b"secret")
+    doc = moxml.parse("<r><a>1</a></r>")
+    sig = doc.sign(key, signature_method=HMAC_SHA256)
+    assert sig["signature_method"] == HMAC_SHA256
+    assert sig["references"][0]["transforms"] == [
+        "http://www.w3.org/2000/09/xmldsig#enveloped-signature"
+    ]
+    assert isinstance(sig["signature_value"], bytes)
+    assert doc.verify_signature(key)["signature_count"] == 0
+
+    doc.sign_and_attach(key, signature_method=HMAC_SHA256)
+    assert "<ds:Signature" in doc.to_xml()
+    assert doc.verify_signature(key)["valid"] is True
+
+
+def test_signature_errors_and_safe_policy():
+    with pytest.raises(ValueError):
+        moxml.Key.from_pem("not a pem")
+    with pytest.raises(TypeError):
+        moxml.Key.hmac(42)
+    with pytest.raises(ValueError):
+        moxml.sign_xml("<r/>", moxml.Key.hmac(b"s"))  # default is RSA-SHA256
+    with pytest.raises(ValueError):
+        moxml.sign_xml(
+            '<!DOCTYPE r [<!ENTITY e "x">]><r>&e;</r>',
+            moxml.Key.hmac(b"s"),
+            signature_method=HMAC_SHA256,
+        )
+    result = moxml.verify_signature("<r/>")
+    assert result == {"valid": True, "signature_count": 0, "signatures": []}
