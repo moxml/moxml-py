@@ -199,6 +199,13 @@ python -m venv .venv
 .venv/bin/python -m pytest
 ```
 
+## Supply chain
+
+- Releases publish to PyPI through Trusted Publishing (OIDC) with `pypa/gh-action-pypi-publish@release/v1` in `.github/workflows/release.yml`; no PyPI token is stored.
+- `.github/workflows/sbom.yml` generates a CycloneDX SBOM (`sbom.cdx.json`, Syft) weekly, on demand and on releases, uploads it as the `sbom-cyclonedx` workflow artifact and attaches it to GitHub releases.
+- `.github/workflows/scorecard.yml` runs OpenSSF Scorecard weekly and on default-branch pushes, publishes results to [api.scorecard.dev](https://scorecard.dev/viewer/?uri=github.com/moxml/moxml-py) and uploads SARIF to GitHub code scanning.
+- The full supply-chain story and reporting policy are in [moxml/moxml-ruby SECURITY.md](https://github.com/moxml/moxml-ruby/blob/main/SECURITY.md).
+
 ## The family
 
 - Rust: [moxml/moxml-rs](https://github.com/moxml/moxml-rs)
