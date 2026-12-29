@@ -5,11 +5,10 @@ Every row of the language-neutral identity corpus
 tests/data/identity-corpus.json) must answer through the model exactly
 as the committed model answers expect.
 
-The Python tier has no XPath face yet, so the xpath family is recorded
-as an explicit capability gap in the certification matrix rather than
-silently passing. Set IDENTITY_CORPUS to run against another copy of
-the corpus, and IDENTITY_RESULTS to write the per-family verdict JSON
-the testsuite certifier consumes.
+All five families are asserted through the Python bindings, including
+XPath (via the moxml-py XPath face). Set IDENTITY_CORPUS to run
+against another copy of the corpus, and IDENTITY_RESULTS to write the
+per-family verdict JSON the testsuite certifier consumes.
 """
 
 import json
@@ -195,10 +194,169 @@ def test_identity_entity_namespace():
             failures.append(f"{row['id']}: errored {exc}")
     record("entity_namespace", failures)
 
+def _child_group(child):
+    kind = child["kind"]
+    if kind == "element":
+        return "element"
+    if kind in ("text", "cdata"):
+        return "text"
+    if kind == "comment":
+        return "comment"
+    if kind == "pi":
+        return "processing_instruction"
+    return kind
 
-def test_identity_xpath_unsupported_capability():
-    """The Python tier has no XPath face: record the family in the
-    capability matrix instead of silently passing it."""
-    assert len(FAMILIES["xpath"]) > 0
-    assert not hasattr(moxml, "xpath")
-    RESULTS["xpath"] = "unsupported"
+
+def _element_path(doc, node):
+    chain = []
+    current = node
+    while True:
+        parent = doc.parent(current)
+        if parent is None:
+            break
+        chain.append((current, parent))
+        current = parent
+    path = "/" + doc.name(current)
+    for child, parent in reversed(chain):
+        qname = doc.name(child)
+        siblings = [
+            entry
+            for entry in doc.children(parent)
+            if entry["kind"] == "element"
+            and doc.name(entry["node"]) == qname
+        ]
+        index = next(
+            i + 1
+            for i, entry in enumerate(siblings)
+            if entry["node"] == child
+        )
+        path += f"/{qname}[{index}]"
+    return path
+
+
+def _other_node_group(doc, entry, parent, value):
+    children = doc.children(parent)
+    has_comment = any(
+        child["kind"] == "comment" and child["text"] == value
+        for child in children
+    )
+    has_pi = any(
+        child["kind"] == "pi" and child["data"] == value
+        for child in children
+    )
+    if has_comment and not has_pi:
+        return "comment"
+    if has_pi and not has_comment:
+        return "processing_instruction"
+    try:
+        self_pi = doc.xpath_from(entry.node, "self::processing-instruction()")
+        if len(self_pi.nodes) > 0:
+            return "processing_instruction"
+        return "comment"
+    except Exception as exc:  # noqa: BLE001 - reported as a row failure
+        raise ValueError(
+            f"cannot classify xpath other node value {value!r}: {exc}"
+        ) from exc
+
+
+def _xpath_node_row(doc, entry):
+    value = entry.value or ""
+    if entry.kind == "element":
+        return {
+            "path": _element_path(doc, entry.node),
+            "kind": "element",
+            "value": value,
+        }
+    if entry.kind == "text":
+        group = "text"
+    elif entry.kind == "other":
+        parent = doc.parent(entry.node)
+        if parent is None:
+            raise ValueError("xpath non-element node has no parent element")
+        group = _other_node_group(doc, entry, parent, value)
+    else:
+        raise ValueError(f"unsupported xpath node kind {entry.kind!r}")
+
+    parent = doc.parent(entry.node)
+    if parent is None:
+        raise ValueError("xpath non-element node has no parent element")
+    base = _element_path(doc, parent)
+    children = doc.children(parent)
+    group_children = [
+        child for child in children if _child_group(child) == group
+    ]
+    if group == "text":
+        matches = [
+            child
+            for child in children
+            if child["kind"] in ("text", "cdata")
+            and child["text"] == value
+        ]
+        segment = "text()"
+        axis = "text()"
+    elif group == "comment":
+        matches = [
+            child
+            for child in children
+            if child["kind"] == "comment" and child["text"] == value
+        ]
+        segment = "comment()"
+        axis = "comment()"
+    else:
+        matches = [
+            child
+            for child in children
+            if child["kind"] == "pi" and child["data"] == value
+        ]
+        segment = "processing-instruction()"
+        axis = "processing-instruction()"
+
+    if len(matches) == 1:
+        target = matches[0]
+        index = next(
+            i + 1
+            for i, child in enumerate(group_children)
+            if child is target
+        )
+    else:
+        try:
+            preceding = doc.xpath_from(
+                entry.node, f"count(preceding-sibling::{axis})"
+            ).number
+            index = int(preceding) + 1
+        except Exception as exc:  # noqa: BLE001 - reported as a row failure
+            raise ValueError(
+                f"ambiguous {segment} match for value {value!r} "
+                f"under {base}: {exc}"
+            ) from exc
+    return {"path": f"{base}/{segment}[{index}]", "kind": group, "value": value}
+
+
+def _xpath_answer(doc, result):
+    if result.kind == "nodeset":
+        return {
+            "type": "nodeset",
+            "nodes": [_xpath_node_row(doc, entry) for entry in result.nodes],
+        }
+    if result.kind == "boolean":
+        return {"type": "boolean", "value": result.boolean}
+    if result.kind == "number":
+        return {"type": "number", "value": result.number}
+    if result.kind == "string":
+        return {"type": "string", "value": result.string}
+    raise ValueError(f"unknown xpath result kind {result.kind!r}")
+
+
+def test_identity_xpath():
+    failures = []
+    for row in FAMILIES["xpath"]:
+        try:
+            doc = moxml.parse(row["xml"])
+            got = _xpath_answer(doc, doc.xpath(row["expression"]))
+            if got != row["result"]:
+                failures.append(
+                    f"{row['id']}: got {got!r}, want {row['result']!r}"
+                )
+        except Exception as exc:  # noqa: BLE001 - row failure is reported
+            failures.append(f"{row['id']}: errored {exc}")
+    record("xpath", failures)
