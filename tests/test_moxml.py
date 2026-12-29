@@ -715,3 +715,158 @@ def test_signature_errors_and_safe_policy():
         )
     result = moxml.verify_signature("<r/>")
     assert result == {"valid": True, "signature_count": 0, "signatures": []}
+
+
+# -- source spans and diagnostics --------------------------------------
+
+
+def test_parse_error_carries_line_column_and_offset():
+    xml = "<a>\n  <b>\n</a>"
+    with pytest.raises(moxml.MoxmlError) as info:
+        moxml.parse(xml)
+    err = info.value
+    assert isinstance(err, ValueError)
+    assert err.offset == 13
+    assert err.line == 3
+    assert err.column == 4
+    assert "malformed XML at byte 13" in str(err)
+
+
+def test_parse_error_positions_are_utf8_character_columns():
+    with pytest.raises(moxml.MoxmlError) as info:
+        moxml.parse("<a>é</b>".encode())
+    err = info.value
+    assert (err.line, err.column, err.offset) == (1, 8, 8)
+
+
+def test_non_positional_errors_have_none_positions():
+    with pytest.raises(moxml.MoxmlError) as info:
+        moxml.parse('<!DOCTYPE x [<!ENTITY a "b">]><x>&a;</x>')
+    err = info.value
+    assert err.offset is None
+    assert err.line is None
+    assert err.column is None
+
+
+def test_new_parse_paths_carry_positions():
+    xml = "<r>\n  <b>\n</r>"
+    hmac_key = moxml.Key.hmac(b"secret")
+    note_xsd = (
+        '<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">'
+        '<xs:element name="r"/></xs:schema>'
+    )
+    note_rng = (
+        '<element name="r" xmlns="http://relaxng.org/ns/structure/1.0">'
+        "<empty/></element>"
+    )
+    calls = [
+        lambda: moxml.xpath(xml, "//r"),
+        lambda: moxml.XsdSchema(note_xsd).valid(xml),
+        lambda: moxml.xsd_validate(xml, note_xsd),
+        lambda: moxml.RelaxNgSchema(note_rng).valid(xml),
+        lambda: moxml.relaxng_validate(xml, note_rng),
+        lambda: moxml.sax_events(xml),
+        lambda: moxml.Reader(xml),
+        lambda: list(moxml.iterparse(xml)),
+        lambda: moxml.verify_signature(xml),
+        lambda: moxml.sign_xml(
+            xml,
+            hmac_key,
+            signature_method="http://www.w3.org/2001/04/xmldsig-more#hmac-sha256",
+        ),
+    ]
+    for call in calls:
+        with pytest.raises(moxml.MoxmlError) as info:
+            call()
+        err = info.value
+        assert err.line == 3, err
+        assert err.column == 4, err
+        assert err.offset == 13, err
+
+
+def test_document_spans():
+    xml = '<r xmlns:p="urn:p" a="1"><p:b>hi</p:b><c/></r>'
+    data = xml.encode()
+    doc = moxml.parse(data)
+    root = doc.root()
+
+    assert doc.node_span(root) == (0, len(data))
+    assert doc.start_tag_span(root) == (0, xml.index(">") + 1)
+    assert doc.end_tag_span(root) == (len(data) - 4, len(data))
+    root_span = doc.node_source_span(root)
+    assert root_span == {
+        "full": (0, len(data)),
+        "start_tag": (0, xml.index(">") + 1),
+        "end_tag": (len(data) - 4, len(data)),
+        "self_closing": False,
+    }
+
+    b = doc.at_xpath("//p:b", namespaces={"p": "urn:p"})
+    b_start = xml.index("<p:b>hi</p:b>")
+    b_span = doc.node_source_span(b)
+    assert b_span["full"] == (b_start, b_start + len("<p:b>hi</p:b>"))
+    assert b_span["start_tag"] == (b_start, b_start + 5)
+    assert b_span["end_tag"] == (b_start + 7, b_start + len("<p:b>hi</p:b>"))
+    assert b_span["self_closing"] is False
+    assert doc.start_tag_span(b) == b_span["start_tag"]
+    assert doc.end_tag_span(b) == b_span["end_tag"]
+
+    c = doc.at_xpath("//c")
+    c_start = xml.index("<c/>")
+    assert doc.node_span(c) == (c_start, c_start + 4)
+    assert doc.node_source_span(c) == {
+        "full": (c_start, c_start + 4),
+        "start_tag": (c_start, c_start + 4),
+        "end_tag": None,
+        "self_closing": True,
+    }
+    assert doc.end_tag_span(c) is None
+
+    value_start = xml.index('"1"') + 1
+    assert doc.attribute_spans(root) == [(value_start, value_start + 1)]
+    assert doc.attribute_value_span(root, "a") == (value_start, value_start + 1)
+    assert doc.attribute_value_span(root, "missing") is None
+    assert data[value_start : value_start + 1] == b"1"
+
+
+def test_built_documents_and_non_elements_have_no_spans():
+    built = moxml.Document.with_root("r")
+    root = built.root()
+    built.set_attribute(root, "a", "1")
+    assert built.node_span(root) is None
+    assert built.node_source_span(root) is None
+    assert built.start_tag_span(root) is None
+    assert built.end_tag_span(root) is None
+    assert built.attribute_spans(root) == [None]
+    assert built.attribute_value_span(root, "a") is None
+
+    doc = moxml.parse("<r><a>t</a></r>")
+    text = doc.append_text(doc.root(), "x")
+    assert doc.node_span(text) is None
+    assert doc.node_source_span(text) is None
+    with pytest.raises(ValueError):
+        doc.attribute_spans(text)
+
+
+def test_element_rows_carry_spans():
+    xml = '<r a="1"><b>x</b><c/></r>'
+    rows = moxml.parse(xml).element_rows()
+    assert rows[0]["span"] == (0, len(xml))
+    b_start = xml.index("<b>")
+    assert rows[1]["span"] == (b_start, xml.index("</b>") + 4)
+    value_start = xml.index('"1"') + 1
+    assert rows[0]["attribute_spans"] == [(value_start, value_start + 1)]
+    assert rows[1]["attribute_spans"] == []
+    c_start = xml.index("<c/>")
+    assert rows[2]["span"] == (c_start, c_start + 4)
+
+    built_row = moxml.Document.with_root("r").element_rows()[0]
+    assert built_row["span"] is None
+    assert built_row["attribute_spans"] == []
+
+
+def test_spans_count_a_leading_utf8_bom():
+    data = b"\xef\xbb\xbf<a/>"
+    doc = moxml.parse(data)
+    assert doc.node_span(doc.root()) == (3, 7)
+    assert doc.element_rows()[0]["span"] == (3, 7)

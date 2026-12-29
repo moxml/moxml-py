@@ -6,10 +6,13 @@
 //! lexical table, wildcard admission, the entity registry, strict
 //! wildcard admission — lives in Rust and is bound here, never
 //! re-ported. Every conversion is Python-object shaping; every
-//! failure is the model's typed error raised as `ValueError`.
+//! failure is the model's typed error raised as `MoxmlError` (a
+//! `ValueError` subclass carrying `line`, `column` and byte `offset`
+//! for parse failures).
 
 use std::collections::HashMap;
 
+use pyo3::create_exception;
 use pyo3::exceptions::{PyStopIteration, PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyBool, PyBytes, PyDict, PyFloat, PyIterator, PyList, PyString};
@@ -33,12 +36,61 @@ use moxml::wildcard::{Exclusion, Namespace, Wildcard as RsWildcard};
 use moxml::xpath::{self, XPathNodeKind, XPathValue, XPathVariable};
 use moxml::{css, lexical, xsd, xsd_regex};
 
+create_exception!(
+    moxml,
+    MoxmlError,
+    PyValueError,
+    "A moxml model error. Parse failures carry 1-based `line`/`column` and the byte `offset` of the problem; other errors leave them None."
+);
+
 fn doc_err(e: DocError) -> PyErr {
-    PyValueError::new_err(e.to_string())
+    MoxmlError::new_err(e.to_string())
 }
 
 fn sig_err(e: SignatureError) -> PyErr {
-    PyValueError::new_err(e.to_string())
+    MoxmlError::new_err(e.to_string())
+}
+
+/// 1-based line and character column of a byte `offset` in `source`,
+/// matching the moxml-rs `document::line_column` contract (lines split
+/// on `\n`, columns count Unicode scalar values, offsets clamp).
+fn line_column(source: &[u8], offset: usize) -> (usize, usize) {
+    let offset = offset.min(source.len());
+    let prefix = &source[..offset];
+    let line = prefix.iter().filter(|&&b| b == b'\n').count() + 1;
+    let line_start = prefix
+        .iter()
+        .rposition(|&b| b == b'\n')
+        .map(|index| index + 1)
+        .unwrap_or(0);
+    let column = String::from_utf8_lossy(&prefix[line_start..])
+        .chars()
+        .count()
+        + 1;
+    (line, column)
+}
+
+/// A parse failure as `MoxmlError` with 1-based `line`/`column` and the
+/// byte `offset` attached when the model error carries a positional
+/// offset into `source` (all three are None otherwise).
+fn parse_err(py: Python<'_>, e: DocError, source: &[u8]) -> PyErr {
+    let err = MoxmlError::new_err(e.to_string());
+    let offset = match &e {
+        DocError::Malformed { at, .. } => Some(*at),
+        _ => None,
+    };
+    let (line, column) = match offset {
+        Some(at) => {
+            let (line, column) = line_column(source, at);
+            (Some(line), Some(column))
+        }
+        None => (None, None),
+    };
+    let value = err.value(py);
+    let _ = value.setattr("offset", offset);
+    let _ = value.setattr("line", line);
+    let _ = value.setattr("column", column);
+    err
 }
 
 /// XML input as bytes: accepts `str` (UTF-8) or `bytes`.
@@ -69,6 +121,7 @@ fn xml_source_bytes(xml: &Bound<'_, PyAny>) -> PyResult<Vec<u8>> {
 /// is (its parse policy already decided); `str`/`bytes` are parsed
 /// under `p` — the safe default policy unless the caller opened it.
 fn with_document<T>(
+    py: Python<'_>,
     xml: &Bound<'_, PyAny>,
     p: &ParserPolicy,
     f: impl FnOnce(&RsDocument) -> PyResult<T>,
@@ -78,19 +131,23 @@ fn with_document<T>(
         return f(&borrowed.inner);
     }
     let bytes = xml_source_bytes(xml)?;
-    let doc = RsDocument::parse_with(&bytes, p).map_err(doc_err)?;
+    let doc = RsDocument::parse_with(&bytes, p).map_err(|e| parse_err(py, e, &bytes))?;
     f(&doc)
 }
 
 /// Owns the document behind an XML-or-Document argument: an existing
 /// [`Document`] is cloned (arena identity is preserved), `str`/`bytes`
 /// are parsed under `p`.
-fn owned_document(xml: &Bound<'_, PyAny>, p: &ParserPolicy) -> PyResult<RsDocument> {
+fn owned_document(
+    py: Python<'_>,
+    xml: &Bound<'_, PyAny>,
+    p: &ParserPolicy,
+) -> PyResult<RsDocument> {
     if let Ok(doc) = xml.cast::<Document>() {
         return Ok(doc.borrow().inner.clone());
     }
     let bytes = xml_source_bytes(xml)?;
-    RsDocument::parse_with(&bytes, p).map_err(doc_err)
+    RsDocument::parse_with(&bytes, p).map_err(|e| parse_err(py, e, &bytes))
 }
 
 /// Namespace bindings from a Python `{prefix: uri}` mapping.
@@ -293,6 +350,15 @@ fn row_to_py<'py>(py: Python<'py>, row: &ElementRow) -> PyResult<Bound<'py, PyAn
         content.append(content_to_py(py, item)?)?;
     }
     d.set_item("content", content)?;
+    d.set_item("span", row.span.as_ref().map(|r| (r.start, r.end)))?;
+    let attribute_spans = PyList::empty(py);
+    for span in &row.attribute_spans {
+        match span {
+            Some(range) => attribute_spans.append((range.start, range.end))?,
+            None => attribute_spans.append(py.None())?,
+        }
+    }
+    d.set_item("attribute_spans", attribute_spans)?;
     Ok(d.into_any())
 }
 
@@ -327,6 +393,7 @@ impl Document {
     #[staticmethod]
     #[pyo3(signature = (xml, *, allow_doctype=false, max_entity_expansion=None, max_depth=None))]
     fn parse(
+        py: Python<'_>,
         xml: &Bound<'_, PyAny>,
         allow_doctype: bool,
         max_entity_expansion: Option<usize>,
@@ -336,7 +403,7 @@ impl Document {
         let policy = policy(allow_doctype, max_entity_expansion, max_depth);
         RsDocument::parse_with(&bytes, &policy)
             .map(|inner| Document { inner })
-            .map_err(doc_err)
+            .map_err(|e| parse_err(py, e, &bytes))
     }
 
     /// A new document whose root is an empty element.
@@ -536,6 +603,74 @@ impl Document {
         self.inner
             .declare_namespace(node.id, prefix, uri)
             .map_err(doc_err)
+    }
+
+    // -- source spans ----------------------------------------------
+
+    /// Source byte range `(start, end)` of a parsed element (half-open,
+    /// indexing the bytes passed to `parse`; a leading UTF-8 BOM counts
+    /// as input bytes), or None for a built element or non-element handle.
+    fn node_span(&self, node: &Node) -> Option<(usize, usize)> {
+        self.inner.node_span(node.id).map(|r| (r.start, r.end))
+    }
+
+    /// Complete source byte ranges of a parsed element:
+    /// `{"full": (start, end), "start_tag": (start, end), "end_tag":
+    /// (start, end) | None, "self_closing": bool}`, or None for a built
+    /// element or non-element handle.
+    fn node_source_span<'py>(
+        &self,
+        py: Python<'py>,
+        node: &Node,
+    ) -> PyResult<Option<Bound<'py, PyDict>>> {
+        let Some(span) = self.inner.node_source_span(node.id) else {
+            return Ok(None);
+        };
+        let entry = PyDict::new(py);
+        entry.set_item("full", (span.full.start, span.full.end))?;
+        entry.set_item("start_tag", (span.start_tag.start, span.start_tag.end))?;
+        match &span.end_tag {
+            Some(end) => entry.set_item("end_tag", (end.start, end.end))?,
+            None => entry.set_item("end_tag", py.None())?,
+        }
+        entry.set_item("self_closing", span.self_closing)?;
+        Ok(Some(entry))
+    }
+
+    /// Source byte range `(start, end)` of a parsed element's start tag
+    /// (`<a ...>` or `<a .../>`), or None.
+    fn start_tag_span(&self, node: &Node) -> Option<(usize, usize)> {
+        self.inner.start_tag_span(node.id).map(|r| (r.start, r.end))
+    }
+
+    /// Source byte range `(start, end)` of a parsed element's end tag
+    /// (`</a>`), or None for a self-closing or built element.
+    fn end_tag_span(&self, node: &Node) -> Option<(usize, usize)> {
+        self.inner.end_tag_span(node.id).map(|r| (r.start, r.end))
+    }
+
+    /// Source byte ranges `(start, end)` of each attribute's literal
+    /// value content (between the quotes), aligned with
+    /// `attributes(node)`; None entries are values not taken verbatim
+    /// from source (such as attributes set on the handle layer).
+    fn attribute_spans<'py>(&self, py: Python<'py>, node: &Node) -> PyResult<Bound<'py, PyList>> {
+        let spans = self.inner.attribute_spans(node.id).map_err(doc_err)?;
+        let items = PyList::empty(py);
+        for span in spans {
+            match span {
+                Some(range) => items.append((range.start, range.end))?,
+                None => items.append(py.None())?,
+            }
+        }
+        Ok(items)
+    }
+
+    /// Source byte range `(start, end)` of one attribute's literal value
+    /// content by qualified name (`r:id` or `plain`), or None.
+    fn attribute_value_span(&self, node: &Node, name: &str) -> Option<(usize, usize)> {
+        self.inner
+            .attribute_value_span(node.id, name)
+            .map(|r| (r.start, r.end))
     }
 
     // -- HTML face -------------------------------------------------
@@ -776,12 +911,13 @@ impl Document {
 #[pyfunction]
 #[pyo3(signature = (xml, *, allow_doctype=false, max_entity_expansion=None, max_depth=None))]
 fn parse(
+    py: Python<'_>,
     xml: &Bound<'_, PyAny>,
     allow_doctype: bool,
     max_entity_expansion: Option<usize>,
     max_depth: Option<usize>,
 ) -> PyResult<Document> {
-    Document::parse(xml, allow_doctype, max_entity_expansion, max_depth)
+    Document::parse(py, xml, allow_doctype, max_entity_expansion, max_depth)
 }
 
 /// Canonicalizes XML (inclusive C14N; comments drop unless asked) in
@@ -1294,7 +1430,7 @@ fn py_xpath<'py>(
     max_depth: Option<usize>,
 ) -> PyResult<Py<XPathResult>> {
     let p = policy(allow_doctype, max_entity_expansion, max_depth);
-    with_document(xml, &p, |doc| {
+    with_document(py, xml, &p, |doc| {
         eval_xpath(py, doc, None, expression, namespaces, variables)
     })
 }
@@ -1355,7 +1491,7 @@ impl XsdSchema {
         max_depth: Option<usize>,
     ) -> PyResult<Bound<'py, PyList>> {
         let p = policy(allow_doctype, max_entity_expansion, max_depth);
-        with_document(xml, &p, |doc| {
+        with_document(py, xml, &p, |doc| {
             let errors = self.inner.validate(doc);
             validation_errors_to_py(py, &errors)
         })
@@ -1365,13 +1501,14 @@ impl XsdSchema {
     #[pyo3(signature = (xml, *, allow_doctype=false, max_entity_expansion=None, max_depth=None))]
     fn valid(
         &self,
+        py: Python<'_>,
         xml: &Bound<'_, PyAny>,
         allow_doctype: bool,
         max_entity_expansion: Option<usize>,
         max_depth: Option<usize>,
     ) -> PyResult<bool> {
         let p = policy(allow_doctype, max_entity_expansion, max_depth);
-        with_document(xml, &p, |doc| Ok(self.inner.is_valid(doc)))
+        with_document(py, xml, &p, |doc| Ok(self.inner.is_valid(doc)))
     }
 
     /// Number of schema component declarations indexed.
@@ -1421,7 +1558,7 @@ fn py_xsd_validate<'py>(
 ) -> PyResult<Bound<'py, PyList>> {
     let p = policy(allow_doctype, max_entity_expansion, max_depth);
     with_xsd_schema(schema, |compiled| {
-        with_document(xml, &p, |doc| {
+        with_document(py, xml, &p, |doc| {
             let errors = compiled.validate(doc);
             validation_errors_to_py(py, &errors)
         })
@@ -1475,7 +1612,7 @@ impl RelaxNgSchema {
         max_depth: Option<usize>,
     ) -> PyResult<Bound<'py, PyList>> {
         let p = policy(allow_doctype, max_entity_expansion, max_depth);
-        with_document(xml, &p, |doc| {
+        with_document(py, xml, &p, |doc| {
             let errors = self.inner.validate_errors(doc).map_err(doc_err)?;
             relaxng_errors_to_py(py, &errors)
         })
@@ -1485,13 +1622,14 @@ impl RelaxNgSchema {
     #[pyo3(signature = (xml, *, allow_doctype=false, max_entity_expansion=None, max_depth=None))]
     fn valid(
         &self,
+        py: Python<'_>,
         xml: &Bound<'_, PyAny>,
         allow_doctype: bool,
         max_entity_expansion: Option<usize>,
         max_depth: Option<usize>,
     ) -> PyResult<bool> {
         let p = policy(allow_doctype, max_entity_expansion, max_depth);
-        with_document(xml, &p, |doc| self.inner.valid(doc).map_err(doc_err))
+        with_document(py, xml, &p, |doc| self.inner.valid(doc).map_err(doc_err))
     }
 }
 
@@ -1524,7 +1662,7 @@ fn py_relaxng_validate<'py>(
 ) -> PyResult<Bound<'py, PyList>> {
     let p = policy(allow_doctype, max_entity_expansion, max_depth);
     with_relaxng_schema(schema, |compiled| {
-        with_document(xml, &p, |doc| {
+        with_document(py, xml, &p, |doc| {
             let errors = compiled.validate_errors(doc).map_err(doc_err)?;
             relaxng_errors_to_py(py, &errors)
         })
@@ -1613,7 +1751,7 @@ fn py_sax_events<'py>(
         doc.borrow().inner.to_xml().map_err(doc_err)?.into_bytes()
     } else {
         let source = xml_source_bytes(xml)?;
-        RsDocument::parse_with(&source, &p).map_err(doc_err)?;
+        RsDocument::parse_with(&source, &p).map_err(|e| parse_err(py, e, &source))?;
         source
     };
     let events = sax::parse_events(&bytes).map_err(doc_err)?;
@@ -1646,6 +1784,7 @@ impl Reader {
     #[new]
     #[pyo3(signature = (xml, *, allow_doctype=false, max_entity_expansion=None, max_depth=None))]
     fn new(
+        py: Python<'_>,
         xml: &Bound<'_, PyAny>,
         allow_doctype: bool,
         max_entity_expansion: Option<usize>,
@@ -1657,7 +1796,7 @@ impl Reader {
         }
         let p = policy(allow_doctype, max_entity_expansion, max_depth);
         let bytes = xml_source_bytes(xml)?;
-        let doc = RsDocument::parse_with(&bytes, &p).map_err(doc_err)?;
+        let doc = RsDocument::parse_with(&bytes, &p).map_err(|e| parse_err(py, e, &bytes))?;
         RsReader::from_document(doc)
             .map(|inner| Reader { inner })
             .map_err(doc_err)
@@ -1832,6 +1971,7 @@ impl IterParse {
 #[pyfunction]
 #[pyo3(name = "iterparse", signature = (xml, *, mode="top_level", allow_doctype=false, max_entity_expansion=None, max_depth=None))]
 fn py_iterparse(
+    py: Python<'_>,
     xml: &Bound<'_, PyAny>,
     mode: &str,
     allow_doctype: bool,
@@ -1839,7 +1979,7 @@ fn py_iterparse(
     max_depth: Option<usize>,
 ) -> PyResult<IterParse> {
     let p = policy(allow_doctype, max_entity_expansion, max_depth);
-    let doc = owned_document(xml, &p)?;
+    let doc = owned_document(py, xml, &p)?;
     IterParse::from_document(doc, mode)
 }
 
@@ -2011,7 +2151,7 @@ fn py_verify_signature<'py>(
     max_depth: Option<usize>,
 ) -> PyResult<Bound<'py, PyDict>> {
     let p = policy(allow_doctype, max_entity_expansion, max_depth);
-    with_document(xml, &p, |doc| {
+    with_document(py, xml, &p, |doc| {
         let result = signature::verify(doc, key.as_ref().map(|k| &k.inner)).map_err(sig_err)?;
         verification_to_py(py, &result)
     })
@@ -2028,6 +2168,7 @@ fn py_verify_signature<'py>(
 #[pyo3(name = "sign_xml", signature = (xml, key, *, attach=true, signature_id=None, reference_uri=None, canonicalization_method=None, signature_method=None, digest_method=None, transforms=None, allow_doctype=false, max_entity_expansion=None, max_depth=None))]
 #[allow(clippy::too_many_arguments)]
 fn py_sign_xml(
+    py: Python<'_>,
     xml: &Bound<'_, PyAny>,
     key: PyRef<'_, Key>,
     attach: bool,
@@ -2050,7 +2191,7 @@ fn py_sign_xml(
         digest_method,
         transforms,
     );
-    let mut doc = owned_document(xml, &p)?;
+    let mut doc = owned_document(py, xml, &p)?;
     if attach {
         signature::sign_and_attach(&mut doc, &key.inner, &opts).map_err(sig_err)?;
         doc.to_xml().map_err(doc_err)
@@ -2069,6 +2210,12 @@ fn version() -> &'static str {
 
 #[pymodule]
 fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    let py = m.py();
+    let moxml_error = py.get_type::<MoxmlError>();
+    moxml_error.setattr("line", py.None())?;
+    moxml_error.setattr("column", py.None())?;
+    moxml_error.setattr("offset", py.None())?;
+    m.add("MoxmlError", moxml_error)?;
     m.add_class::<Document>()?;
     m.add_class::<Node>()?;
     m.add_class::<Wildcard>()?;
