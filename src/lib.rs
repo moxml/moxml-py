@@ -8,9 +8,11 @@
 //! re-ported. Every conversion is Python-object shaping; every
 //! failure is the model's typed error raised as `ValueError`.
 
-use pyo3::exceptions::{PyTypeError, PyValueError};
+use std::collections::HashMap;
+
+use pyo3::exceptions::{PyStopIteration, PyTypeError, PyValueError};
 use pyo3::prelude::*;
-use pyo3::types::{PyBytes, PyDict, PyList, PyString};
+use pyo3::types::{PyBool, PyBytes, PyDict, PyFloat, PyIterator, PyList, PyString};
 
 use moxml::c14n::{
     canonical_digest_xml as rs_canonical_digest_xml, canonicalize_xml as rs_canonicalize_xml,
@@ -18,14 +20,24 @@ use moxml::c14n::{
 };
 use moxml::document::{
     Attribute, Child, ContentRow, Document as RsDocument, ElementRow, Error as DocError,
-    ParserPolicy, QName, SerializeOptions,
+    HtmlParseMode, HtmlParseOptions, HtmlSerializeOptions, NodeId, ParserPolicy, QName,
+    SerializeOptions,
 };
 use moxml::entity_registry::EntityRegistry as RsEntityRegistry;
+use moxml::reader::{self, IterparseMode, Reader as RsReader};
+use moxml::relaxng;
+use moxml::sax::{self, SaxEvent};
+use moxml::signature::{self, Key as RsKey, SignOptions, SignatureError, VerificationResult};
 use moxml::strict_admission;
 use moxml::wildcard::{Exclusion, Namespace, Wildcard as RsWildcard};
-use moxml::{lexical, xsd_regex};
+use moxml::xpath::{self, XPathNodeKind, XPathValue, XPathVariable};
+use moxml::{css, lexical, xsd, xsd_regex};
 
 fn doc_err(e: DocError) -> PyErr {
+    PyValueError::new_err(e.to_string())
+}
+
+fn sig_err(e: SignatureError) -> PyErr {
     PyValueError::new_err(e.to_string())
 }
 
@@ -38,6 +50,90 @@ fn xml_bytes(xml: &Bound<'_, PyAny>) -> PyResult<Vec<u8>> {
         return Ok(b.as_bytes().to_vec());
     }
     Err(PyTypeError::new_err("xml must be str or bytes"))
+}
+
+/// XML input as bytes: accepts `str` or `bytes` (not a Document).
+fn xml_source_bytes(xml: &Bound<'_, PyAny>) -> PyResult<Vec<u8>> {
+    if let Ok(s) = xml.cast::<PyString>() {
+        return Ok(s.to_str()?.as_bytes().to_vec());
+    }
+    if let Ok(b) = xml.cast::<PyBytes>() {
+        return Ok(b.as_bytes().to_vec());
+    }
+    Err(PyTypeError::new_err(
+        "xml must be str, bytes, or moxml.Document",
+    ))
+}
+
+/// Runs `f` over the document: an existing [`Document`] is borrowed as
+/// is (its parse policy already decided); `str`/`bytes` are parsed
+/// under `p` — the safe default policy unless the caller opened it.
+fn with_document<T>(
+    xml: &Bound<'_, PyAny>,
+    p: &ParserPolicy,
+    f: impl FnOnce(&RsDocument) -> PyResult<T>,
+) -> PyResult<T> {
+    if let Ok(doc) = xml.cast::<Document>() {
+        let borrowed = doc.borrow();
+        return f(&borrowed.inner);
+    }
+    let bytes = xml_source_bytes(xml)?;
+    let doc = RsDocument::parse_with(&bytes, p).map_err(doc_err)?;
+    f(&doc)
+}
+
+/// Owns the document behind an XML-or-Document argument: an existing
+/// [`Document`] is cloned (arena identity is preserved), `str`/`bytes`
+/// are parsed under `p`.
+fn owned_document(xml: &Bound<'_, PyAny>, p: &ParserPolicy) -> PyResult<RsDocument> {
+    if let Ok(doc) = xml.cast::<Document>() {
+        return Ok(doc.borrow().inner.clone());
+    }
+    let bytes = xml_source_bytes(xml)?;
+    RsDocument::parse_with(&bytes, p).map_err(doc_err)
+}
+
+/// Namespace bindings from a Python `{prefix: uri}` mapping.
+fn namespaces_map(ns: Option<&Bound<'_, PyDict>>) -> PyResult<HashMap<String, String>> {
+    let mut map = HashMap::new();
+    if let Some(dict) = ns {
+        for (key, value) in dict.iter() {
+            map.insert(key.extract::<String>()?, value.extract::<String>()?);
+        }
+    }
+    Ok(map)
+}
+
+/// XPath variables from a Python mapping (bool, str, int or float).
+fn variables_map(vars: Option<&Bound<'_, PyDict>>) -> PyResult<HashMap<String, XPathVariable>> {
+    let mut map = HashMap::new();
+    if let Some(dict) = vars {
+        for (key, value) in dict.iter() {
+            let name = key.extract::<String>()?;
+            let var = if let Ok(b) = value.extract::<bool>() {
+                XPathVariable::Boolean(b)
+            } else if let Ok(s) = value.extract::<String>() {
+                XPathVariable::String(s)
+            } else if let Ok(n) = value.extract::<f64>() {
+                XPathVariable::Number(n)
+            } else {
+                return Err(PyTypeError::new_err(
+                    "XPath variables must be bool, str, int or float",
+                ));
+            };
+            map.insert(name, var);
+        }
+    }
+    Ok(map)
+}
+
+/// Python list of [`Node`] handles for arena node ids.
+fn node_list(py: Python<'_>, ids: Vec<NodeId>) -> PyResult<Bound<'_, PyList>> {
+    let items = PyList::empty(py);
+    for id in ids {
+        items.append(Py::new(py, Node { id })?)?;
+    }
+    Ok(items)
 }
 
 /// `prefix:local` → QName with no bound namespace (the writer resolves
@@ -158,6 +254,10 @@ fn content_to_py<'py>(py: Python<'py>, content: &ContentRow) -> PyResult<Bound<'
             d.set_item("target", target)?;
             d.set_item("data", data)?;
         }
+        ContentRow::EntityReference(name) => {
+            d.set_item("kind", "entity_reference")?;
+            d.set_item("name", name)?;
+        }
         ContentRow::Element(ordinal) => {
             d.set_item("kind", "element")?;
             d.set_item("ordinal", *ordinal)?;
@@ -199,8 +299,9 @@ fn row_to_py<'py>(py: Python<'py>, row: &ElementRow) -> PyResult<Bound<'py, PyAn
 /// A node handle in a [`Document`] (opaque; pass it back to the
 /// document's methods).
 #[pyclass(name = "Node")]
+#[derive(Clone)]
 pub struct Node {
-    id: moxml::document::NodeId,
+    id: NodeId,
 }
 
 #[pymethods]
@@ -257,8 +358,16 @@ impl Document {
         self.inner
             .to_xml_with(&SerializeOptions {
                 xml_declaration,
+                // Keep the pre-0.1.19 moxml-py to_xml contract: only
+                // the root tree is written unless asked (no parsed
+                // declaration, prolog, epilog or DOCTYPE re-emission).
+                preserve_declaration: false,
                 indent,
                 expand_empty,
+                include_prolog: false,
+                include_epilog: false,
+                include_doctype: false,
+                ..SerializeOptions::default()
             })
             .map_err(doc_err)
     }
@@ -373,6 +482,10 @@ impl Document {
                     entry.set_item("target", target)?;
                     entry.set_item("data", data)?;
                 }
+                Child::EntityReference(name) => {
+                    entry.set_item("kind", "entity_reference")?;
+                    entry.set_item("name", name)?;
+                }
             }
             items.append(entry)?;
         }
@@ -423,6 +536,239 @@ impl Document {
         self.inner
             .declare_namespace(node.id, prefix, uri)
             .map_err(doc_err)
+    }
+
+    // -- HTML face -------------------------------------------------
+
+    /// Parses HTML through the moxml HTML face (WHATWG lane by default;
+    /// `mode="html4"` selects the libxml2/Nokogiri lane). Malformed
+    /// HTML degrades tolerantly by contract; the XML parser policy does
+    /// not apply to HTML input.
+    #[staticmethod]
+    #[pyo3(signature = (html, *, mode="whatwg"))]
+    fn parse_html(html: &Bound<'_, PyAny>, mode: &str) -> PyResult<Document> {
+        let bytes = xml_source_bytes(html)?;
+        RsDocument::parse_html_with(
+            &bytes,
+            &HtmlParseOptions {
+                mode: html_mode(mode)?,
+            },
+        )
+        .map(|inner| Document { inner })
+        .map_err(doc_err)
+    }
+
+    /// Serializes with the HTML method (void elements unclosed, raw
+    /// `script`/`style` text, no XML declaration). With `node`, the
+    /// subtree is serialized through the HTML face instead of the whole
+    /// document.
+    #[pyo3(signature = (node=None, *, indent=None, xhtml=false))]
+    fn to_html(&self, node: Option<&Node>, indent: Option<usize>, xhtml: bool) -> PyResult<String> {
+        if let Some(node) = node {
+            if indent.is_some() || xhtml {
+                return Err(PyValueError::new_err(
+                    "indent and xhtml are only supported for document serialization",
+                ));
+            }
+            return html_node_xml(&self.inner, node);
+        }
+        self.inner
+            .to_html_with(&HtmlSerializeOptions { indent, xhtml })
+            .map_err(doc_err)
+    }
+
+    // -- XPath / CSS -----------------------------------------------
+
+    /// Evaluates an XPath 1.0 expression against the document node.
+    /// `namespaces` binds prefixes (`{"p": "uri"}`); `variables` binds
+    /// XPath variables (bool, str, number). Raises ValueError on a
+    /// malformed expression.
+    #[pyo3(signature = (expression, *, namespaces=None, variables=None))]
+    fn xpath<'py>(
+        &self,
+        py: Python<'py>,
+        expression: &str,
+        namespaces: Option<&Bound<'_, PyDict>>,
+        variables: Option<&Bound<'_, PyDict>>,
+    ) -> PyResult<Py<XPathResult>> {
+        eval_xpath(py, &self.inner, None, expression, namespaces, variables)
+    }
+
+    /// Evaluates an XPath 1.0 expression with `node` as context node.
+    #[pyo3(signature = (node, expression, *, namespaces=None, variables=None))]
+    fn xpath_from<'py>(
+        &self,
+        py: Python<'py>,
+        node: &Node,
+        expression: &str,
+        namespaces: Option<&Bound<'_, PyDict>>,
+        variables: Option<&Bound<'_, PyDict>>,
+    ) -> PyResult<Py<XPathResult>> {
+        eval_xpath(
+            py,
+            &self.inner,
+            Some(node.id),
+            expression,
+            namespaces,
+            variables,
+        )
+    }
+
+    /// All element handles matched by an XPath expression.
+    #[pyo3(signature = (expression, *, namespaces=None))]
+    fn xpath_elements<'py>(
+        &self,
+        py: Python<'py>,
+        expression: &str,
+        namespaces: Option<&Bound<'_, PyDict>>,
+    ) -> PyResult<Bound<'py, PyList>> {
+        let ns = namespaces_map(namespaces)?;
+        let ids = self
+            .inner
+            .xpath_elements(expression, &ns)
+            .map_err(doc_err)?;
+        node_list(py, ids)
+    }
+
+    /// First element handle matched by an XPath expression, or None.
+    #[pyo3(signature = (expression, *, namespaces=None))]
+    fn at_xpath(
+        &self,
+        expression: &str,
+        namespaces: Option<&Bound<'_, PyDict>>,
+    ) -> PyResult<Option<Node>> {
+        let ns = namespaces_map(namespaces)?;
+        self.inner
+            .at_xpath(expression, &ns)
+            .map(|id| id.map(|id| Node { id }))
+            .map_err(doc_err)
+    }
+
+    /// All element handles matched by a CSS selector.
+    fn css<'py>(&self, py: Python<'py>, selector: &str) -> PyResult<Bound<'py, PyList>> {
+        let ids = self.inner.css(selector).map_err(doc_err)?;
+        node_list(py, ids)
+    }
+
+    /// Element handles matching a CSS selector under `node`.
+    fn css_from<'py>(
+        &self,
+        py: Python<'py>,
+        node: &Node,
+        selector: &str,
+    ) -> PyResult<Bound<'py, PyList>> {
+        let ids = self.inner.css_from(node.id, selector).map_err(doc_err)?;
+        node_list(py, ids)
+    }
+
+    /// First element handle matching a CSS selector, or None.
+    fn at_css(&self, selector: &str) -> PyResult<Option<Node>> {
+        self.inner
+            .at_css(selector)
+            .map(|id| id.map(|id| Node { id }))
+            .map_err(doc_err)
+    }
+
+    /// First element handle matching a CSS selector under `node`, or None.
+    fn at_css_from(&self, node: &Node, selector: &str) -> PyResult<Option<Node>> {
+        self.inner
+            .at_css_from(node.id, selector)
+            .map(|id| id.map(|id| Node { id }))
+            .map_err(doc_err)
+    }
+
+    /// Evaluates a CSS selector as an [`XPathResult`] (the XPath 1.0
+    /// expression the selector compiles to).
+    fn css_value<'py>(&self, py: Python<'py>, selector: &str) -> PyResult<Py<XPathResult>> {
+        let value = self.inner.css_value(selector).map_err(doc_err)?;
+        xpath_result_to_py(py, value)
+    }
+
+    // -- streaming -------------------------------------------------
+
+    /// A pull reader over this document.
+    fn reader(&self) -> PyResult<Reader> {
+        RsReader::from_document(self.inner.clone())
+            .map(|inner| Reader { inner })
+            .map_err(doc_err)
+    }
+
+    /// An iterator over completed elements (`mode="top_level"` yields
+    /// the root's children; `mode="full_document"` yields every element
+    /// in completion order).
+    #[pyo3(signature = (*, mode="top_level"))]
+    fn iterparse(&self, mode: &str) -> PyResult<IterParse> {
+        IterParse::from_document(self.inner.clone(), mode)
+    }
+
+    // -- XML Signature ---------------------------------------------
+
+    /// Builds the `ds:Signature` model for this document without
+    /// attaching it.
+    #[pyo3(signature = (key, *, signature_id=None, reference_uri=None, canonicalization_method=None, signature_method=None, digest_method=None, transforms=None))]
+    #[allow(clippy::too_many_arguments)]
+    fn sign<'py>(
+        &self,
+        py: Python<'py>,
+        key: PyRef<'py, Key>,
+        signature_id: Option<String>,
+        reference_uri: Option<String>,
+        canonicalization_method: Option<String>,
+        signature_method: Option<String>,
+        digest_method: Option<String>,
+        transforms: Option<Vec<String>>,
+    ) -> PyResult<Bound<'py, PyDict>> {
+        let opts = sign_options(
+            signature_id,
+            reference_uri,
+            canonicalization_method,
+            signature_method,
+            digest_method,
+            transforms,
+        );
+        let sig = signature::sign(&self.inner, &key.inner, &opts).map_err(sig_err)?;
+        signature_to_py(py, &sig)
+    }
+
+    /// Signs this document and attaches the serialized `ds:Signature`
+    /// to its root element.
+    #[pyo3(signature = (key, *, signature_id=None, reference_uri=None, canonicalization_method=None, signature_method=None, digest_method=None, transforms=None))]
+    #[allow(clippy::too_many_arguments)]
+    fn sign_and_attach<'py>(
+        &mut self,
+        py: Python<'py>,
+        key: PyRef<'py, Key>,
+        signature_id: Option<String>,
+        reference_uri: Option<String>,
+        canonicalization_method: Option<String>,
+        signature_method: Option<String>,
+        digest_method: Option<String>,
+        transforms: Option<Vec<String>>,
+    ) -> PyResult<Bound<'py, PyDict>> {
+        let opts = sign_options(
+            signature_id,
+            reference_uri,
+            canonicalization_method,
+            signature_method,
+            digest_method,
+            transforms,
+        );
+        let sig =
+            signature::sign_and_attach(&mut self.inner, &key.inner, &opts).map_err(sig_err)?;
+        signature_to_py(py, &sig)
+    }
+
+    /// Verifies every `ds:Signature` in this document. `key` is the
+    /// verification key; when omitted it is taken from `ds:KeyInfo`.
+    #[pyo3(signature = (key=None))]
+    fn verify_signature<'py>(
+        &self,
+        py: Python<'py>,
+        key: Option<PyRef<'py, Key>>,
+    ) -> PyResult<Bound<'py, PyDict>> {
+        let result =
+            signature::verify(&self.inner, key.as_ref().map(|k| &k.inner)).map_err(sig_err)?;
+        verification_to_py(py, &result)
     }
 }
 
@@ -619,6 +965,1102 @@ fn strict_admission_findings<'py>(
     Ok(items)
 }
 
+// -- HTML face ---------------------------------------------------------
+
+fn html_mode(mode: &str) -> PyResult<HtmlParseMode> {
+    match mode {
+        "whatwg" => Ok(HtmlParseMode::Whatwg),
+        "html4" => Ok(HtmlParseMode::Html4),
+        other => Err(PyValueError::new_err(format!(
+            "unknown HTML parse mode {other:?} (expected \"whatwg\" or \"html4\")"
+        ))),
+    }
+}
+
+/// Serializes one element subtree through the HTML face: the subtree
+/// XML (short empty elements, so void elements stay single) is reparsed
+/// as an HTML fragment and written back with the HTML method (void
+/// elements unclosed, raw text preserved).
+fn html_node_xml(doc: &RsDocument, node: &Node) -> PyResult<String> {
+    let xml = doc
+        .to_xml_node_with(
+            node.id,
+            &SerializeOptions {
+                expand_empty: false,
+                ..SerializeOptions::default()
+            },
+        )
+        .map_err(doc_err)?;
+    let fragment = RsDocument::parse_html_fragment_with(xml.as_bytes(), "div").map_err(doc_err)?;
+    fragment.to_html().map_err(doc_err)
+}
+
+/// Parses HTML through the moxml HTML face (WHATWG lane by default;
+/// `mode="html4"` selects the libxml2/Nokogiri lane).
+#[pyfunction]
+#[pyo3(name = "parse_html", signature = (html, *, mode="whatwg"))]
+fn py_parse_html(html: &Bound<'_, PyAny>, mode: &str) -> PyResult<Document> {
+    Document::parse_html(html, mode)
+}
+
+/// Serializes a Document with the HTML method (void elements unclosed,
+/// raw `script`/`style` text, no XML declaration). For a subtree, call
+/// `doc.to_html(node)`.
+#[pyfunction]
+#[pyo3(name = "to_html", signature = (doc, *, indent=None, xhtml=false))]
+fn py_to_html(doc: &Bound<'_, PyAny>, indent: Option<usize>, xhtml: bool) -> PyResult<String> {
+    let document = doc.cast::<Document>().map_err(|_| {
+        PyTypeError::new_err(
+            "to_html expects a moxml.Document; serialize a node with doc.to_html(node)",
+        )
+    })?;
+    let borrowed = document.borrow();
+    borrowed
+        .inner
+        .to_html_with(&HtmlSerializeOptions { indent, xhtml })
+        .map_err(doc_err)
+}
+
+// -- XPath / CSS -------------------------------------------------------
+
+/// One node in an XPath node-set result. `node` is the arena handle
+/// for element/text/comment nodes; attribute and namespace nodes are
+/// synthetic (`node=None`, `owner` = the owning element). `name` and
+/// `value` carry the node's name (when it has one) and string value.
+#[pyclass(name = "XPathNode")]
+#[derive(Clone)]
+pub struct XPathNode {
+    #[pyo3(get)]
+    kind: String,
+    #[pyo3(get)]
+    node: Option<Node>,
+    #[pyo3(get)]
+    owner: Option<Node>,
+    #[pyo3(get)]
+    name: Option<String>,
+    #[pyo3(get)]
+    value: Option<String>,
+}
+
+#[pymethods]
+impl XPathNode {
+    fn __repr__(&self) -> String {
+        match (&self.name, &self.value) {
+            (Some(name), Some(value)) => {
+                format!("<moxml.XPathNode {} {name}={value:?}>", self.kind)
+            }
+            (Some(name), None) => format!("<moxml.XPathNode {} {name}>", self.kind),
+            _ => format!("<moxml.XPathNode {}>", self.kind),
+        }
+    }
+}
+
+/// An XPath 1.0 evaluation result, mirroring the moxml-rs `XPathValue`
+/// model: a node set, boolean, number or string. `kind` names the
+/// result type; `value` returns the Python value; `bool_value()`,
+/// `number_value()` and `string_value()` apply the XPath 1.0
+/// conversions.
+#[pyclass(name = "XPathResult")]
+pub struct XPathResult {
+    kind: &'static str,
+    nodes: Vec<Py<XPathNode>>,
+    boolean: Option<bool>,
+    number: Option<f64>,
+    string: Option<String>,
+    bool_value: bool,
+    number_value: f64,
+    string_value: String,
+}
+
+#[pymethods]
+impl XPathResult {
+    /// The result type: "nodeset", "boolean", "number" or "string".
+    #[getter]
+    fn kind(&self) -> &'static str {
+        self.kind
+    }
+
+    /// The node set entries (empty for scalar results).
+    #[getter]
+    fn nodes<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyList>> {
+        let list = PyList::empty(py);
+        for node in &self.nodes {
+            list.append(node.clone_ref(py))?;
+        }
+        Ok(list)
+    }
+
+    /// The boolean value (None unless `kind == "boolean"`).
+    #[getter]
+    fn boolean(&self) -> Option<bool> {
+        self.boolean
+    }
+
+    /// The number value (None unless `kind == "number"`).
+    #[getter]
+    fn number(&self) -> Option<f64> {
+        self.number
+    }
+
+    /// The string value (None unless `kind == "string"`).
+    #[getter]
+    fn string(&self) -> Option<String> {
+        self.string.clone()
+    }
+
+    /// The result as a native Python value: a list of `XPathNode`, a
+    /// bool, a float, or a str.
+    #[getter]
+    fn value<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        match self.kind {
+            "nodeset" => Ok(self.nodes(py)?.into_any()),
+            "boolean" => Ok(PyBool::new(py, self.boolean.unwrap_or(false))
+                .to_owned()
+                .into_any()),
+            "number" => Ok(PyFloat::new(py, self.number.unwrap_or(f64::NAN)).into_any()),
+            _ => Ok(PyString::new(py, self.string.as_deref().unwrap_or("")).into_any()),
+        }
+    }
+
+    /// Whether this result is a node set.
+    fn is_nodeset(&self) -> bool {
+        self.kind == "nodeset"
+    }
+
+    /// XPath 1.0 boolean conversion.
+    fn bool_value(&self) -> bool {
+        self.bool_value
+    }
+
+    /// XPath 1.0 number conversion.
+    fn number_value(&self) -> f64 {
+        self.number_value
+    }
+
+    /// XPath 1.0 string conversion.
+    fn string_value(&self) -> String {
+        self.string_value.clone()
+    }
+
+    fn __bool__(&self) -> bool {
+        self.bool_value
+    }
+
+    fn __len__(&self) -> PyResult<usize> {
+        if self.kind == "nodeset" {
+            Ok(self.nodes.len())
+        } else {
+            Err(PyTypeError::new_err(format!(
+                "scalar XPathResult ({}) has no length",
+                self.kind
+            )))
+        }
+    }
+
+    fn __iter__<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyIterator>> {
+        if self.kind != "nodeset" {
+            return Err(PyTypeError::new_err(format!(
+                "scalar XPathResult ({}) is not iterable; use .value",
+                self.kind
+            )));
+        }
+        let list = self.nodes(py)?;
+        PyIterator::from_object(&list)
+    }
+
+    fn __repr__(&self) -> String {
+        match self.kind {
+            "nodeset" => format!("<moxml.XPathResult nodeset len={}>", self.nodes.len()),
+            "boolean" => format!("<moxml.XPathResult boolean {}>", self.bool_value),
+            "number" => format!("<moxml.XPathResult number {}>", self.number_value),
+            _ => format!("<moxml.XPathResult string {:?}>", self.string_value),
+        }
+    }
+}
+
+fn xpath_node_kind(kind: XPathNodeKind) -> &'static str {
+    match kind {
+        XPathNodeKind::Element => "element",
+        XPathNodeKind::Attribute => "attribute",
+        XPathNodeKind::Text => "text",
+        XPathNodeKind::Namespace => "namespace",
+        XPathNodeKind::Other => "other",
+    }
+}
+
+fn xpath_result_to_py(py: Python<'_>, value: XPathValue) -> PyResult<Py<XPathResult>> {
+    let bool_value = value.to_bool();
+    let number_value = value.to_number();
+    let string_value = value.to_string_value();
+    match value {
+        XPathValue::NodeSet(nodes) => {
+            let mut items = Vec::with_capacity(nodes.len());
+            for node in &nodes {
+                items.push(Py::new(
+                    py,
+                    XPathNode {
+                        kind: xpath_node_kind(node.kind).to_string(),
+                        node: node.node.map(|id| Node { id }),
+                        owner: node.owner.map(|id| Node { id }),
+                        name: node.name.clone(),
+                        value: node.value.clone(),
+                    },
+                )?);
+            }
+            Py::new(
+                py,
+                XPathResult {
+                    kind: "nodeset",
+                    nodes: items,
+                    boolean: None,
+                    number: None,
+                    string: None,
+                    bool_value,
+                    number_value,
+                    string_value,
+                },
+            )
+        }
+        XPathValue::Boolean(b) => Py::new(
+            py,
+            XPathResult {
+                kind: "boolean",
+                nodes: Vec::new(),
+                boolean: Some(b),
+                number: None,
+                string: None,
+                bool_value,
+                number_value,
+                string_value,
+            },
+        ),
+        XPathValue::Number(n) => Py::new(
+            py,
+            XPathResult {
+                kind: "number",
+                nodes: Vec::new(),
+                boolean: None,
+                number: Some(n),
+                string: None,
+                bool_value,
+                number_value,
+                string_value,
+            },
+        ),
+        XPathValue::String(s) => Py::new(
+            py,
+            XPathResult {
+                kind: "string",
+                nodes: Vec::new(),
+                boolean: None,
+                number: None,
+                string: Some(s),
+                bool_value,
+                number_value,
+                string_value,
+            },
+        ),
+    }
+}
+
+fn eval_xpath(
+    py: Python<'_>,
+    doc: &RsDocument,
+    context: Option<NodeId>,
+    expression: &str,
+    namespaces: Option<&Bound<'_, PyDict>>,
+    variables: Option<&Bound<'_, PyDict>>,
+) -> PyResult<Py<XPathResult>> {
+    let ns = namespaces_map(namespaces)?;
+    let vars = variables_map(variables)?;
+    let value =
+        xpath::evaluate_with_variables(doc, context, expression, &ns, &vars).map_err(doc_err)?;
+    xpath_result_to_py(py, value)
+}
+
+/// Evaluates an XPath 1.0 expression against XML (`str`/`bytes`, parsed
+/// under the safe default policy) or a `Document`.
+#[pyfunction]
+#[pyo3(name = "xpath", signature = (xml, expression, *, namespaces=None, variables=None, allow_doctype=false, max_entity_expansion=None, max_depth=None))]
+#[allow(clippy::too_many_arguments)]
+fn py_xpath<'py>(
+    py: Python<'py>,
+    xml: &Bound<'py, PyAny>,
+    expression: &str,
+    namespaces: Option<&Bound<'py, PyDict>>,
+    variables: Option<&Bound<'py, PyDict>>,
+    allow_doctype: bool,
+    max_entity_expansion: Option<usize>,
+    max_depth: Option<usize>,
+) -> PyResult<Py<XPathResult>> {
+    let p = policy(allow_doctype, max_entity_expansion, max_depth);
+    with_document(xml, &p, |doc| {
+        eval_xpath(py, doc, None, expression, namespaces, variables)
+    })
+}
+
+/// Translates a CSS selector to an XPath 1.0 union expression.
+#[pyfunction]
+#[pyo3(name = "css_to_xpath", signature = (selector, *, absolute=true))]
+fn py_css_to_xpath(selector: &str, absolute: bool) -> PyResult<String> {
+    css::to_xpath(selector, absolute).map_err(doc_err)
+}
+
+// -- XSD face ----------------------------------------------------------
+
+fn validation_errors_to_py<'py>(
+    py: Python<'py>,
+    errors: &[xsd::ValidationError],
+) -> PyResult<Bound<'py, PyList>> {
+    let items = PyList::empty(py);
+    for error in errors {
+        let entry = PyDict::new(py);
+        entry.set_item("message", &error.message)?;
+        entry.set_item("line", error.line)?;
+        entry.set_item("column", error.column)?;
+        entry.set_item("path", error.path.as_deref())?;
+        items.append(entry)?;
+    }
+    Ok(items)
+}
+
+/// A compiled XSD schema (moxml-rs `xsd::Schema`). `validate` returns
+/// structured findings as dicts `{"message", "line", "column", "path"}`
+/// (an empty list means valid).
+#[pyclass(name = "XsdSchema")]
+pub struct XsdSchema {
+    inner: xsd::Schema,
+}
+
+#[pymethods]
+impl XsdSchema {
+    /// Compiles an XSD schema source; raises ValueError when the
+    /// schema is malformed or its root is not `xs:schema`.
+    #[new]
+    fn new(xsd: &str) -> PyResult<Self> {
+        xsd::Schema::compile(xsd)
+            .map(|inner| XsdSchema { inner })
+            .map_err(doc_err)
+    }
+
+    /// Validates a `Document` or XML source (parsed under the safe
+    /// default policy; kwargs open the policy) against this schema.
+    #[pyo3(signature = (xml, *, allow_doctype=false, max_entity_expansion=None, max_depth=None))]
+    fn validate<'py>(
+        &self,
+        py: Python<'py>,
+        xml: &Bound<'py, PyAny>,
+        allow_doctype: bool,
+        max_entity_expansion: Option<usize>,
+        max_depth: Option<usize>,
+    ) -> PyResult<Bound<'py, PyList>> {
+        let p = policy(allow_doctype, max_entity_expansion, max_depth);
+        with_document(xml, &p, |doc| {
+            let errors = self.inner.validate(doc);
+            validation_errors_to_py(py, &errors)
+        })
+    }
+
+    /// Whether the document is valid against this schema.
+    #[pyo3(signature = (xml, *, allow_doctype=false, max_entity_expansion=None, max_depth=None))]
+    fn valid(
+        &self,
+        xml: &Bound<'_, PyAny>,
+        allow_doctype: bool,
+        max_entity_expansion: Option<usize>,
+        max_depth: Option<usize>,
+    ) -> PyResult<bool> {
+        let p = policy(allow_doctype, max_entity_expansion, max_depth);
+        with_document(xml, &p, |doc| Ok(self.inner.is_valid(doc)))
+    }
+
+    /// Number of schema component declarations indexed.
+    #[getter]
+    fn declarations(&self) -> usize {
+        self.inner.declarations()
+    }
+
+    /// The XSD version the schema source declares.
+    #[getter]
+    fn version(&self) -> String {
+        self.inner.version().to_string()
+    }
+
+    /// Validates a lexical value against a named simple type.
+    fn simple_valid(&self, type_name: &str, value: &str) -> bool {
+        self.inner.simple_valid(type_name, value)
+    }
+}
+
+fn with_xsd_schema<T>(
+    schema: &Bound<'_, PyAny>,
+    f: impl FnOnce(&xsd::Schema) -> PyResult<T>,
+) -> PyResult<T> {
+    if let Ok(compiled) = schema.cast::<XsdSchema>() {
+        let borrowed = compiled.borrow();
+        return f(&borrowed.inner);
+    }
+    let source: String = schema
+        .extract()
+        .map_err(|_| PyTypeError::new_err("schema must be a str or XsdSchema"))?;
+    let compiled = xsd::Schema::compile(&source).map_err(doc_err)?;
+    f(&compiled)
+}
+
+/// Compiles `schema` (XSD source or `XsdSchema`) and validates XML /
+/// a Document; returns the structured findings list (empty = valid).
+#[pyfunction]
+#[pyo3(name = "xsd_validate", signature = (xml, schema, *, allow_doctype=false, max_entity_expansion=None, max_depth=None))]
+fn py_xsd_validate<'py>(
+    py: Python<'py>,
+    xml: &Bound<'py, PyAny>,
+    schema: &Bound<'py, PyAny>,
+    allow_doctype: bool,
+    max_entity_expansion: Option<usize>,
+    max_depth: Option<usize>,
+) -> PyResult<Bound<'py, PyList>> {
+    let p = policy(allow_doctype, max_entity_expansion, max_depth);
+    with_xsd_schema(schema, |compiled| {
+        with_document(xml, &p, |doc| {
+            let errors = compiled.validate(doc);
+            validation_errors_to_py(py, &errors)
+        })
+    })
+}
+
+// -- RELAX NG face -----------------------------------------------------
+
+fn relaxng_errors_to_py<'py>(
+    py: Python<'py>,
+    errors: &[relaxng::RelaxNgError],
+) -> PyResult<Bound<'py, PyList>> {
+    let items = PyList::empty(py);
+    for error in errors {
+        let entry = PyDict::new(py);
+        entry.set_item("line", error.line)?;
+        entry.set_item("column", error.column)?;
+        entry.set_item("message", &error.message)?;
+        entry.set_item("formatted", error.formatted())?;
+        items.append(entry)?;
+    }
+    Ok(items)
+}
+
+/// A compiled RELAX NG schema (moxml-rs `relaxng::Schema`).
+#[pyclass(name = "RelaxNgSchema", unsendable)]
+pub struct RelaxNgSchema {
+    inner: relaxng::Schema,
+}
+
+#[pymethods]
+impl RelaxNgSchema {
+    /// Compiles a RELAX NG schema (XML syntax).
+    #[new]
+    fn new(schema: &str) -> PyResult<Self> {
+        relaxng::Schema::compile(schema)
+            .map(|inner| RelaxNgSchema { inner })
+            .map_err(doc_err)
+    }
+
+    /// Validates a `Document` or XML source (parsed under the safe
+    /// default policy) and returns findings as dicts
+    /// `{"line", "column", "message", "formatted"}`.
+    #[pyo3(signature = (xml, *, allow_doctype=false, max_entity_expansion=None, max_depth=None))]
+    fn validate<'py>(
+        &self,
+        py: Python<'py>,
+        xml: &Bound<'py, PyAny>,
+        allow_doctype: bool,
+        max_entity_expansion: Option<usize>,
+        max_depth: Option<usize>,
+    ) -> PyResult<Bound<'py, PyList>> {
+        let p = policy(allow_doctype, max_entity_expansion, max_depth);
+        with_document(xml, &p, |doc| {
+            let errors = self.inner.validate_errors(doc).map_err(doc_err)?;
+            relaxng_errors_to_py(py, &errors)
+        })
+    }
+
+    /// Whether the document is valid against this schema.
+    #[pyo3(signature = (xml, *, allow_doctype=false, max_entity_expansion=None, max_depth=None))]
+    fn valid(
+        &self,
+        xml: &Bound<'_, PyAny>,
+        allow_doctype: bool,
+        max_entity_expansion: Option<usize>,
+        max_depth: Option<usize>,
+    ) -> PyResult<bool> {
+        let p = policy(allow_doctype, max_entity_expansion, max_depth);
+        with_document(xml, &p, |doc| self.inner.valid(doc).map_err(doc_err))
+    }
+}
+
+fn with_relaxng_schema<T>(
+    schema: &Bound<'_, PyAny>,
+    f: impl FnOnce(&relaxng::Schema) -> PyResult<T>,
+) -> PyResult<T> {
+    if let Ok(compiled) = schema.cast::<RelaxNgSchema>() {
+        let borrowed = compiled.borrow();
+        return f(&borrowed.inner);
+    }
+    let source: String = schema
+        .extract()
+        .map_err(|_| PyTypeError::new_err("schema must be a str or RelaxNgSchema"))?;
+    let compiled = relaxng::Schema::compile(&source).map_err(doc_err)?;
+    f(&compiled)
+}
+
+/// Compiles `schema` (RELAX NG source or `RelaxNgSchema`) and validates
+/// XML / a Document; returns the structured findings list.
+#[pyfunction]
+#[pyo3(name = "relaxng_validate", signature = (xml, schema, *, allow_doctype=false, max_entity_expansion=None, max_depth=None))]
+fn py_relaxng_validate<'py>(
+    py: Python<'py>,
+    xml: &Bound<'py, PyAny>,
+    schema: &Bound<'py, PyAny>,
+    allow_doctype: bool,
+    max_entity_expansion: Option<usize>,
+    max_depth: Option<usize>,
+) -> PyResult<Bound<'py, PyList>> {
+    let p = policy(allow_doctype, max_entity_expansion, max_depth);
+    with_relaxng_schema(schema, |compiled| {
+        with_document(xml, &p, |doc| {
+            let errors = compiled.validate_errors(doc).map_err(doc_err)?;
+            relaxng_errors_to_py(py, &errors)
+        })
+    })
+}
+
+// -- SAX / pull streaming ----------------------------------------------
+
+fn sax_event_to_py<'py>(py: Python<'py>, event: &SaxEvent) -> PyResult<Bound<'py, PyDict>> {
+    let entry = PyDict::new(py);
+    match event {
+        SaxEvent::StartDocument => entry.set_item("event", "start_document")?,
+        SaxEvent::EndDocument => entry.set_item("event", "end_document")?,
+        SaxEvent::StartElement {
+            name,
+            attributes,
+            namespaces,
+        } => {
+            entry.set_item("event", "start_element")?;
+            entry.set_item("name", name)?;
+            let attrs = PyList::empty(py);
+            for (attr_name, value) in attributes {
+                let attr = PyDict::new(py);
+                attr.set_item("name", attr_name)?;
+                attr.set_item("value", value)?;
+                attrs.append(attr)?;
+            }
+            entry.set_item("attributes", attrs)?;
+            let ns = PyList::empty(py);
+            for binding in namespaces {
+                let decl = PyDict::new(py);
+                decl.set_item("prefix", binding.prefix.as_deref())?;
+                decl.set_item("uri", &binding.uri)?;
+                ns.append(decl)?;
+            }
+            entry.set_item("namespaces", ns)?;
+        }
+        SaxEvent::EndElement(name) => {
+            entry.set_item("event", "end_element")?;
+            entry.set_item("name", name)?;
+        }
+        SaxEvent::Characters(text) => {
+            entry.set_item("event", "characters")?;
+            entry.set_item("text", text)?;
+        }
+        SaxEvent::CData(text) => {
+            entry.set_item("event", "cdata")?;
+            entry.set_item("text", text)?;
+        }
+        SaxEvent::Comment(text) => {
+            entry.set_item("event", "comment")?;
+            entry.set_item("text", text)?;
+        }
+        SaxEvent::ProcessingInstruction { target, data } => {
+            entry.set_item("event", "pi")?;
+            entry.set_item("target", target)?;
+            entry.set_item("data", data)?;
+        }
+        SaxEvent::StartPrefixMapping { prefix, uri } => {
+            entry.set_item("event", "start_prefix_mapping")?;
+            entry.set_item("prefix", prefix)?;
+            entry.set_item("uri", uri)?;
+        }
+        SaxEvent::EndPrefixMapping(prefix) => {
+            entry.set_item("event", "end_prefix_mapping")?;
+            entry.set_item("prefix", prefix)?;
+        }
+    }
+    Ok(entry)
+}
+
+/// The complete SAX event stream for XML (or a Document serialized back
+/// to XML). `str`/`bytes` input is first parsed under the safe default
+/// policy, so DOCTYPE and the parser limits apply here as everywhere.
+#[pyfunction]
+#[pyo3(name = "sax_events", signature = (xml, *, allow_doctype=false, max_entity_expansion=None, max_depth=None))]
+fn py_sax_events<'py>(
+    py: Python<'py>,
+    xml: &Bound<'py, PyAny>,
+    allow_doctype: bool,
+    max_entity_expansion: Option<usize>,
+    max_depth: Option<usize>,
+) -> PyResult<Bound<'py, PyList>> {
+    let p = policy(allow_doctype, max_entity_expansion, max_depth);
+    let bytes = if let Ok(doc) = xml.cast::<Document>() {
+        doc.borrow().inner.to_xml().map_err(doc_err)?.into_bytes()
+    } else {
+        let source = xml_source_bytes(xml)?;
+        RsDocument::parse_with(&source, &p).map_err(doc_err)?;
+        source
+    };
+    let events = sax::parse_events(&bytes).map_err(doc_err)?;
+    let items = PyList::empty(py);
+    for event in &events {
+        items.append(sax_event_to_py(py, event)?)?;
+    }
+    Ok(items)
+}
+
+/// Pull reader over an XML document (Nokogiri-shaped): `read()`
+/// advances; the current node's `node_type`, `name`, `value`,
+/// `node_depth`, `empty_element`, `attributes()` and `outer_xml()` are
+/// read between advances. `str`/`bytes` input is parsed under the safe
+/// default policy.
+#[pyclass(name = "Reader")]
+pub struct Reader {
+    inner: RsReader,
+}
+
+#[pymethods]
+impl Reader {
+    #[classattr]
+    const TYPE_ELEMENT: u8 = reader::TYPE_ELEMENT;
+    #[classattr]
+    const TYPE_TEXT: u8 = reader::TYPE_TEXT;
+    #[classattr]
+    const TYPE_END_ELEMENT: u8 = reader::TYPE_END_ELEMENT;
+
+    #[new]
+    #[pyo3(signature = (xml, *, allow_doctype=false, max_entity_expansion=None, max_depth=None))]
+    fn new(
+        xml: &Bound<'_, PyAny>,
+        allow_doctype: bool,
+        max_entity_expansion: Option<usize>,
+        max_depth: Option<usize>,
+    ) -> PyResult<Reader> {
+        if let Ok(doc) = xml.cast::<Document>() {
+            let inner = doc.borrow().inner.reader().map_err(doc_err)?;
+            return Ok(Reader { inner });
+        }
+        let p = policy(allow_doctype, max_entity_expansion, max_depth);
+        let bytes = xml_source_bytes(xml)?;
+        let doc = RsDocument::parse_with(&bytes, &p).map_err(doc_err)?;
+        RsReader::from_document(doc)
+            .map(|inner| Reader { inner })
+            .map_err(doc_err)
+    }
+
+    /// Advances to the next node; False at end of stream.
+    fn read(&mut self) -> bool {
+        self.inner.read()
+    }
+
+    fn is_done(&self) -> bool {
+        self.inner.is_done()
+    }
+
+    #[getter]
+    fn node_type(&self) -> Option<u8> {
+        self.inner.node_type()
+    }
+
+    #[getter]
+    fn name(&self) -> Option<String> {
+        self.inner.name().map(str::to_string)
+    }
+
+    #[getter]
+    fn value(&self) -> Option<String> {
+        self.inner.value().map(str::to_string)
+    }
+
+    #[getter]
+    fn node_depth(&self) -> usize {
+        self.inner.node_depth()
+    }
+
+    #[getter]
+    fn empty_element(&self) -> bool {
+        self.inner.empty_element()
+    }
+
+    fn element(&self) -> bool {
+        self.inner.element()
+    }
+
+    fn end_element(&self) -> bool {
+        self.inner.end_element()
+    }
+
+    fn text(&self) -> bool {
+        self.inner.text()
+    }
+
+    /// The current element's attributes as `(qualified name, value)`.
+    fn attribute_pairs(&self) -> Vec<(String, String)> {
+        self.inner.attribute_pairs()
+    }
+
+    /// The current element's attributes as dicts `{"name", "value"}`.
+    fn attributes<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyList>> {
+        let items = PyList::empty(py);
+        for (name, value) in self.inner.attribute_pairs() {
+            let entry = PyDict::new(py);
+            entry.set_item("name", name)?;
+            entry.set_item("value", value)?;
+            items.append(entry)?;
+        }
+        Ok(items)
+    }
+
+    /// Current element attribute by qualified name (local-name fallback).
+    fn attribute(&self, name: &str) -> Option<String> {
+        self.inner.attribute(name)
+    }
+
+    /// Serialized subtree of the current element, or None.
+    fn outer_xml(&self) -> Option<String> {
+        self.inner.outer_xml()
+    }
+}
+
+/// Iterator over completed elements: `mode="top_level"` yields the
+/// root's children; `mode="full_document"` yields every element in
+/// completion (post-order) order. Each entry is a dict
+/// `{"name", "qname", "depth", "outer_xml", "node"}` (depth counts the
+/// root as 0).
+#[pyclass(name = "IterParse")]
+pub struct IterParse {
+    doc: RsDocument,
+    items: Vec<(NodeId, usize)>,
+    index: usize,
+    mode: &'static str,
+}
+
+impl IterParse {
+    fn from_document(doc: RsDocument, mode: &str) -> PyResult<IterParse> {
+        let iter_mode = match mode {
+            "top_level" => IterparseMode::TopLevel,
+            "full_document" => IterparseMode::FullDocument,
+            other => {
+                return Err(PyValueError::new_err(format!(
+                    "unknown iterparse mode {other:?} (expected \"top_level\" or \"full_document\")"
+                )))
+            }
+        };
+        let root = doc.root();
+        let mut ids = Vec::new();
+        match iter_mode {
+            IterparseMode::TopLevel => {
+                ids = doc.child_elements(root).map_err(doc_err)?;
+            }
+            IterparseMode::FullDocument => {
+                let mut stack = vec![(root, false)];
+                while let Some((node, expanded)) = stack.pop() {
+                    if expanded {
+                        ids.push(node);
+                        continue;
+                    }
+                    stack.push((node, true));
+                    let children = doc.child_elements(node).map_err(doc_err)?;
+                    for child in children.into_iter().rev() {
+                        stack.push((child, false));
+                    }
+                }
+            }
+        }
+        let mut items = Vec::with_capacity(ids.len());
+        for id in ids {
+            let depth = doc.ancestors(id).map_err(doc_err)?.len();
+            items.push((id, depth));
+        }
+        Ok(IterParse {
+            doc,
+            items,
+            index: 0,
+            mode: match iter_mode {
+                IterparseMode::TopLevel => "top_level",
+                IterparseMode::FullDocument => "full_document",
+            },
+        })
+    }
+}
+
+#[pymethods]
+impl IterParse {
+    #[getter]
+    fn mode(&self) -> &'static str {
+        self.mode
+    }
+
+    fn __iter__(slf: PyRef<'_, Self>) -> PyRef<'_, Self> {
+        slf
+    }
+
+    fn __next__<'py>(&mut self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        if self.index >= self.items.len() {
+            return Err(PyStopIteration::new_err(()));
+        }
+        let (id, depth) = self.items[self.index];
+        self.index += 1;
+        let name = self.doc.name(id).map_err(doc_err)?;
+        let entry = PyDict::new(py);
+        entry.set_item("name", &name.local)?;
+        entry.set_item("qname", name.qualified())?;
+        entry.set_item("depth", depth)?;
+        entry.set_item("outer_xml", self.doc.to_xml_node(id).map_err(doc_err)?)?;
+        entry.set_item("node", Py::new(py, Node { id })?)?;
+        Ok(entry.into_any())
+    }
+}
+
+/// Streams completed elements from XML (`str`/`bytes`, parsed under the
+/// safe default policy) or a `Document`.
+#[pyfunction]
+#[pyo3(name = "iterparse", signature = (xml, *, mode="top_level", allow_doctype=false, max_entity_expansion=None, max_depth=None))]
+fn py_iterparse(
+    xml: &Bound<'_, PyAny>,
+    mode: &str,
+    allow_doctype: bool,
+    max_entity_expansion: Option<usize>,
+    max_depth: Option<usize>,
+) -> PyResult<IterParse> {
+    let p = policy(allow_doctype, max_entity_expansion, max_depth);
+    let doc = owned_document(xml, &p)?;
+    IterParse::from_document(doc, mode)
+}
+
+// -- XML Signature -----------------------------------------------------
+
+/// A signing or verification key (HMAC secret, or PEM-encoded RSA,
+/// ECDSA or DSA key material).
+#[pyclass(name = "Key")]
+pub struct Key {
+    inner: RsKey,
+}
+
+#[pymethods]
+impl Key {
+    /// An HMAC shared secret (`str` or `bytes`).
+    #[staticmethod]
+    fn hmac(secret: &Bound<'_, PyAny>) -> PyResult<Key> {
+        let bytes = if let Ok(s) = secret.cast::<PyString>() {
+            s.to_str()?.as_bytes().to_vec()
+        } else if let Ok(b) = secret.cast::<PyBytes>() {
+            b.as_bytes().to_vec()
+        } else {
+            return Err(PyTypeError::new_err("secret must be str or bytes"));
+        };
+        Ok(Key {
+            inner: RsKey::hmac(bytes),
+        })
+    }
+
+    /// Parses a PEM-encoded RSA, ECDSA or DSA key (private or public).
+    #[staticmethod]
+    fn from_pem(pem: &str) -> PyResult<Key> {
+        RsKey::from_pem(pem)
+            .map(|inner| Key { inner })
+            .map_err(sig_err)
+    }
+}
+
+fn sign_options(
+    signature_id: Option<String>,
+    reference_uri: Option<String>,
+    canonicalization_method: Option<String>,
+    signature_method: Option<String>,
+    digest_method: Option<String>,
+    transforms: Option<Vec<String>>,
+) -> SignOptions {
+    let mut opts = SignOptions::default();
+    if let Some(v) = signature_id {
+        opts.signature_id = Some(v);
+    }
+    if let Some(v) = reference_uri {
+        opts.reference_uri = Some(v);
+    }
+    if let Some(v) = canonicalization_method {
+        opts.canonicalization_method = v;
+    }
+    if let Some(v) = signature_method {
+        opts.signature_method = v;
+    }
+    if let Some(v) = digest_method {
+        opts.digest_method = v;
+    }
+    if let Some(v) = transforms {
+        opts.transforms = v;
+    }
+    opts
+}
+
+fn signature_to_py<'py>(
+    py: Python<'py>,
+    sig: &signature::Signature,
+) -> PyResult<Bound<'py, PyDict>> {
+    let out = PyDict::new(py);
+    out.set_item("id", sig.id.as_deref())?;
+    let signed_info = sig.signed_info.as_ref();
+    out.set_item(
+        "canonicalization_method",
+        signed_info
+            .and_then(|si| si.canonicalization_method.as_ref())
+            .map(|m| m.algorithm.as_str()),
+    )?;
+    out.set_item(
+        "signature_method",
+        signed_info
+            .and_then(|si| si.signature_method.as_ref())
+            .map(|m| m.algorithm.as_str()),
+    )?;
+    let references = PyList::empty(py);
+    if let Some(si) = signed_info {
+        for reference in &si.references {
+            let entry = PyDict::new(py);
+            entry.set_item("id", reference.id.as_deref())?;
+            entry.set_item("uri", reference.uri.as_deref())?;
+            entry.set_item(
+                "digest_method",
+                reference
+                    .digest_method
+                    .as_ref()
+                    .map(|m| m.algorithm.as_str()),
+            )?;
+            entry.set_item("digest_value", &reference.digest_value)?;
+            let transforms = PyList::empty(py);
+            if let Some(ts) = &reference.transforms {
+                for transform in &ts.transforms {
+                    transforms.append(&transform.algorithm)?;
+                }
+            }
+            entry.set_item("transforms", transforms)?;
+            references.append(entry)?;
+        }
+    }
+    out.set_item("references", references)?;
+    match sig
+        .signature_value
+        .as_ref()
+        .and_then(|value| value.value.as_ref())
+    {
+        Some(bytes) => out.set_item("signature_value", PyBytes::new(py, bytes))?,
+        None => out.set_item("signature_value", py.None())?,
+    }
+    Ok(out)
+}
+
+fn verification_to_py<'py>(
+    py: Python<'py>,
+    result: &VerificationResult,
+) -> PyResult<Bound<'py, PyDict>> {
+    let out = PyDict::new(py);
+    out.set_item("valid", result.is_valid())?;
+    out.set_item("signature_count", result.signature_count())?;
+    let signatures = PyList::empty(py);
+    for single in &result.results {
+        let entry = PyDict::new(py);
+        entry.set_item("id", single.signature_id.as_deref())?;
+        entry.set_item("valid", single.is_valid())?;
+        entry.set_item("signature_valid", single.signature_valid)?;
+        entry.set_item("error", single.error.as_ref().map(|e| e.to_string()))?;
+        let references = PyList::empty(py);
+        for reference in &single.references {
+            let entry = PyDict::new(py);
+            entry.set_item("uri", reference.uri.as_deref())?;
+            entry.set_item("digest_method", &reference.digest_method)?;
+            entry.set_item("expected", &reference.expected)?;
+            entry.set_item("computed", &reference.computed)?;
+            entry.set_item("valid", reference.is_valid())?;
+            references.append(entry)?;
+        }
+        entry.set_item("references", references)?;
+        signatures.append(entry)?;
+    }
+    out.set_item("signatures", signatures)?;
+    Ok(out)
+}
+
+/// Verifies every `ds:Signature` in XML (`str`/`bytes`, parsed under
+/// the safe default policy) or a `Document`. Returns a structured
+/// dict: `{"valid", "signature_count", "signatures": [{"id",
+/// "valid", "signature_valid", "error", "references": [{"uri",
+/// "digest_method", "expected", "computed", "valid"}]}]}`. `key` is the
+/// verification key; when omitted it is taken from `ds:KeyInfo`.
+#[pyfunction]
+#[pyo3(name = "verify_signature", signature = (xml, key=None, *, allow_doctype=false, max_entity_expansion=None, max_depth=None))]
+fn py_verify_signature<'py>(
+    py: Python<'py>,
+    xml: &Bound<'py, PyAny>,
+    key: Option<PyRef<'py, Key>>,
+    allow_doctype: bool,
+    max_entity_expansion: Option<usize>,
+    max_depth: Option<usize>,
+) -> PyResult<Bound<'py, PyDict>> {
+    let p = policy(allow_doctype, max_entity_expansion, max_depth);
+    with_document(xml, &p, |doc| {
+        let result = signature::verify(doc, key.as_ref().map(|k| &k.inner)).map_err(sig_err)?;
+        verification_to_py(py, &result)
+    })
+}
+
+/// Signs XML (`str`/`bytes`, parsed under the safe default policy) or a
+/// `Document` and returns serialized XML. With `attach=True` (default)
+/// the enveloped `ds:Signature` is attached to the root and the signed
+/// document is returned; with `attach=False` the standalone
+/// `ds:Signature` element is returned. Defaults follow moxml-rs
+/// (exclusive C14N, RSA-SHA256, SHA-256 digest, enveloped-signature
+/// transform); HMAC and other methods are selected by URI.
+#[pyfunction]
+#[pyo3(name = "sign_xml", signature = (xml, key, *, attach=true, signature_id=None, reference_uri=None, canonicalization_method=None, signature_method=None, digest_method=None, transforms=None, allow_doctype=false, max_entity_expansion=None, max_depth=None))]
+#[allow(clippy::too_many_arguments)]
+fn py_sign_xml(
+    xml: &Bound<'_, PyAny>,
+    key: PyRef<'_, Key>,
+    attach: bool,
+    signature_id: Option<String>,
+    reference_uri: Option<String>,
+    canonicalization_method: Option<String>,
+    signature_method: Option<String>,
+    digest_method: Option<String>,
+    transforms: Option<Vec<String>>,
+    allow_doctype: bool,
+    max_entity_expansion: Option<usize>,
+    max_depth: Option<usize>,
+) -> PyResult<String> {
+    let p = policy(allow_doctype, max_entity_expansion, max_depth);
+    let opts = sign_options(
+        signature_id,
+        reference_uri,
+        canonicalization_method,
+        signature_method,
+        digest_method,
+        transforms,
+    );
+    let mut doc = owned_document(xml, &p)?;
+    if attach {
+        signature::sign_and_attach(&mut doc, &key.inner, &opts).map_err(sig_err)?;
+        doc.to_xml().map_err(doc_err)
+    } else {
+        let sig = signature::sign(&doc, &key.inner, &opts).map_err(sig_err)?;
+        let sig_doc = signature::serialize_signature(&sig).map_err(sig_err)?;
+        sig_doc.to_xml().map_err(doc_err)
+    }
+}
+
 /// The extension's version string.
 #[pyfunction]
 fn version() -> &'static str {
@@ -631,6 +2073,13 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<Node>()?;
     m.add_class::<Wildcard>()?;
     m.add_class::<EntityRegistry>()?;
+    m.add_class::<XPathNode>()?;
+    m.add_class::<XPathResult>()?;
+    m.add_class::<XsdSchema>()?;
+    m.add_class::<RelaxNgSchema>()?;
+    m.add_class::<Reader>()?;
+    m.add_class::<IterParse>()?;
+    m.add_class::<Key>()?;
     m.add_function(wrap_pyfunction!(parse, m)?)?;
     m.add_function(wrap_pyfunction!(canonicalize_xml, m)?)?;
     m.add_function(wrap_pyfunction!(canonical_digest_xml, m)?)?;
@@ -638,6 +2087,16 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(lexical_names, m)?)?;
     m.add_function(wrap_pyfunction!(translate_regex_js, m)?)?;
     m.add_function(wrap_pyfunction!(strict_admission_findings, m)?)?;
+    m.add_function(wrap_pyfunction!(py_xpath, m)?)?;
+    m.add_function(wrap_pyfunction!(py_css_to_xpath, m)?)?;
+    m.add_function(wrap_pyfunction!(py_parse_html, m)?)?;
+    m.add_function(wrap_pyfunction!(py_to_html, m)?)?;
+    m.add_function(wrap_pyfunction!(py_xsd_validate, m)?)?;
+    m.add_function(wrap_pyfunction!(py_relaxng_validate, m)?)?;
+    m.add_function(wrap_pyfunction!(py_sax_events, m)?)?;
+    m.add_function(wrap_pyfunction!(py_iterparse, m)?)?;
+    m.add_function(wrap_pyfunction!(py_sign_xml, m)?)?;
+    m.add_function(wrap_pyfunction!(py_verify_signature, m)?)?;
     m.add_function(wrap_pyfunction!(version, m)?)?;
     Ok(())
 }
