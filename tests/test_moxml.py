@@ -714,7 +714,8 @@ def test_signature_errors_and_safe_policy():
             signature_method=HMAC_SHA256,
         )
     result = moxml.verify_signature("<r/>")
-    assert result == {"valid": True, "signature_count": 0, "signatures": []}
+    # moxml-rs 0.1.20 hardening: valid requires at least one signature.
+    assert result == {"valid": False, "signature_count": 0, "signatures": []}
 
 
 # -- source spans and diagnostics --------------------------------------

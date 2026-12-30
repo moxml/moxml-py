@@ -206,7 +206,9 @@ asserts the required decision and reason code.
 - `verify_signature(xml_or_doc, key=None, *, ...)` — verifies every
   `ds:Signature` and returns `{"valid", "signature_count", "signatures":
   [{"id", "valid", "signature_valid", "error", "references": [{"uri",
-  "digest_method", "expected", "computed", "valid"}]}]}`.
+  "digest_method", "expected", "computed", "valid"}]}]}`. `valid` requires
+  at least one signature and every signature valid (moxml-rs 0.1.20:
+  a document with no signature verifies as invalid, `signature_count` 0).
 - `Document.sign(key, ...)`, `Document.sign_and_attach(key, ...)` and
   `Document.verify_signature(key=None)` are the document-scoped forms
   (`Document.sign` returns the signature model summary: `id`,
@@ -248,8 +250,7 @@ row["span"], row["attribute_spans"]  # source ranges on the row contract
 - `element_rows()` rows include `span` (full byte range or `None` for
   built documents) and `attribute_spans` (aligned with `attributes`).
 - Parse-error positions are computed in the binding to the same
-  contract as `moxml::document::line_column` (the published moxml 0.1.19
-  crate does not expose the helper yet); the values match moxml-rs.
+  contract as `moxml::document::line_column`; the values match moxml-rs.
 
 Cross-runtime capability matrix (1-based line/column; byte spans are
 half-open ranges into the bytes passed to the parser):
