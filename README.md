@@ -264,6 +264,26 @@ half-open ranges into the bytes passed to the parser):
 | Node start byte offset | `Document::start_tag_span` | `Document.start_tag_span` | `Node#byte_offset` (leptris only) | not exposed |
 | Validation findings | XSD `line`/`column`/`path`/`span`; Schematron `location`; RELAX NG `line`/`column` | XSD/RELAX NG dicts `line`/`column`/`path` | XSD `line`/`column`/`path` where engine reports | `Schema.validate` returns string rows only |
 
+## Compatibility layer: lxml.etree
+
+An opt-in, `lxml.etree`-compatible facade lives at `moxml.compat.lxml`:
+`fromstring`/`XML`/`parse`/`tostring`/`XMLParser`, `Element`/`SubElement`/
+`ElementTree`/`_Element`, `xpath`/`XPath`, `XSD`/`XMLSchema`, `RelaxNG`,
+`Schematron` (loudly unsupported: moxml-py exposes no Schematron face),
+`iterparse`, `CDATA`/`Comment`/`ProcessingInstruction`, `QName`, and
+`moxml.compat.lxml.html.fromstring` — over the public moxml-py API.
+
+```python
+import moxml.compat.lxml as etree
+
+root = etree.fromstring('<record id="1042"><name>Ada</name></record>')
+print(root.xpath("//name")[0].text)                       # Ada
+print(etree.tostring(root, encoding="unicode"))
+```
+
+See [docs/compat/lxml.md](docs/compat/lxml.md) for the covered API, the
+migration guide and differences.
+
 ## Conformance
 
 `tests/test_moxml.py` drives every row of the four model families the
