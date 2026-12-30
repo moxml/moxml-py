@@ -16,7 +16,7 @@ on:
     tags: ["v*"]
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: true
 
 permissions:
@@ -69,4 +69,4 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.event.release.tag_name }}
-        run: gh release upload "$TAG" dist/sbom.cdx.json --clobber
+        run: gh release upload "$TAG" dist/sbom.cdx.json --repo "$GITHUB_REPOSITORY" --clobber
