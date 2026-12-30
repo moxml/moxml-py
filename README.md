@@ -429,8 +429,11 @@ multi-document YAML streams, TOML datetime/table/array shapes, the
 error taxonomy, capability keys, unsupported-value conversion errors)
 are covered by behavioral tests there too.
 `tests/test_identity.py` runs the cross-runtime identity corpus
-(moxml/moxml-testsuite `tests/identity-corpus.json`), reporting
-`unsupported` for families this tier does not serve.
+(moxml/moxml-testsuite `tests/identity-corpus.json`), including the
+`yaml`, `json` and `toml` data-format families (parse values,
+multi-document YAML streams, rejections and the semantic
+serialize/re-parse round-trip), reporting `unsupported` for families
+this tier does not serve.
 
 ## Development
 

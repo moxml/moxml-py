@@ -459,3 +459,79 @@ def test_identity_streaming_c14n():
         except Exception as exc:  # noqa: BLE001 - row failure is reported
             failures.append(f"{row['id']}: errored {exc}")
     record("streaming_c14n", failures)
+
+
+def _format_row_failure(row, parse, serialize, parse_stream=None):
+    """One data-format row: value (with the semantic serialize/re-parse
+    round-trip), a YAML document stream, or a rejected input."""
+    if row.get("reject") is True:
+        try:
+            parse(row["input"])
+        except moxml.MoxmlError:
+            return None
+        return "parsed without error, want rejection"
+    if "documents" in row:
+        if parse_stream is None:
+            return "no stream parser for a documents row"
+        got = parse_stream(row["input"])
+        if got != row["documents"]:
+            return f"documents got {got!r}, want {row['documents']!r}"
+        return None
+    got = parse(row["input"])
+    if got != row["value"]:
+        return f"got {got!r}, want {row['value']!r}"
+    reparse = parse(serialize(got))
+    if reparse != row["value"]:
+        return f"round-trip got {reparse!r}, want {row['value']!r}"
+    return None
+
+
+def _format_failures(rows, parse, serialize, parse_stream=None):
+    failures = []
+    for row in rows:
+        try:
+            failure = _format_row_failure(
+                row, parse, serialize, parse_stream
+            )
+            if failure is not None:
+                failures.append(f"{row['id']}: {failure}")
+        except Exception as exc:  # noqa: BLE001 - row failure is reported
+            failures.append(f"{row['id']}: errored {exc}")
+    return failures
+
+
+def test_identity_yaml():
+    rows = FAMILIES.get("yaml")
+    if rows is None:
+        pytest.skip("corpus does not carry the yaml family")
+    failures = _format_failures(
+        rows,
+        moxml.parse_yaml,
+        moxml.serialize_yaml,
+        parse_stream=moxml.parse_yaml_all,
+    )
+    record("yaml", failures)
+
+
+def test_identity_json():
+    rows = FAMILIES.get("json")
+    if rows is None:
+        pytest.skip("corpus does not carry the json family")
+    failures = _format_failures(
+        rows,
+        moxml.parse_json,
+        moxml.serialize_json,
+    )
+    record("json", failures)
+
+
+def test_identity_toml():
+    rows = FAMILIES.get("toml")
+    if rows is None:
+        pytest.skip("corpus does not carry the toml family")
+    failures = _format_failures(
+        rows,
+        moxml.parse_toml,
+        moxml.serialize_toml,
+    )
+    record("toml", failures)
