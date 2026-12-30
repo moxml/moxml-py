@@ -5,10 +5,11 @@ Every row of the language-neutral identity corpus
 tests/data/identity-corpus.json) must answer through the model exactly
 as the committed model answers expect.
 
-All five families are asserted through the Python bindings, including
-XPath (via the moxml-py XPath face). Set IDENTITY_CORPUS to run
-against another copy of the corpus, and IDENTITY_RESULTS to write the
-per-family verdict JSON the testsuite certifier consumes.
+All families are asserted through the Python bindings, including
+XPath, HTML5, XSD, RELAX NG, XSLT, streaming C14N/digest and
+Schematron. Set IDENTITY_CORPUS to run against another copy of the
+corpus, and IDENTITY_RESULTS to write the per-family verdict JSON the
+testsuite certifier consumes.
 """
 
 import json
@@ -360,3 +361,118 @@ def test_identity_xpath():
         except Exception as exc:  # noqa: BLE001 - row failure is reported
             failures.append(f"{row['id']}: errored {exc}")
     record("xpath", failures)
+
+
+def test_identity_html5():
+    failures = []
+    for row in FAMILIES["html5"]:
+        try:
+            got = moxml.parse_html(row["input"]).to_html()
+            if got != row["output"]:
+                failures.append(
+                    f"{row['id']}: got {got!r}, want {row['output']!r}"
+                )
+        except Exception as exc:  # noqa: BLE001 - row failure is reported
+            failures.append(f"{row['id']}: errored {exc}")
+    record("html5", failures)
+
+
+def test_identity_xsd():
+    failures = []
+    for row in FAMILIES["xsd"]:
+        try:
+            got = moxml.XsdSchema(row["schema"]).valid(row["xml"])
+            if got != row["valid"]:
+                failures.append(
+                    f"{row['id']}: valid got {got!r}, want {row['valid']!r}"
+                )
+        except Exception as exc:  # noqa: BLE001 - row failure is reported
+            failures.append(f"{row['id']}: errored {exc}")
+    record("xsd", failures)
+
+
+def test_identity_relaxng():
+    failures = []
+    for row in FAMILIES["relaxng"]:
+        try:
+            schema = moxml.RelaxNgSchema(row["schema"])
+            got = schema.valid(row["xml"])
+            if got != row["valid"]:
+                failures.append(
+                    f"{row['id']}: valid got {got!r}, want {row['valid']!r}"
+                )
+        except Exception as exc:  # noqa: BLE001 - row failure is reported
+            failures.append(f"{row['id']}: errored {exc}")
+    record("relaxng", failures)
+
+
+def test_identity_xslt():
+    failures = []
+    for row in FAMILIES["xslt"]:
+        try:
+            got = moxml.xslt_transform(row["xml"], row["stylesheet"])
+            if got != row["output"]:
+                failures.append(
+                    f"{row['id']}: got {got!r}, want {row['output']!r}"
+                )
+        except Exception as exc:  # noqa: BLE001 - row failure is reported
+            failures.append(f"{row['id']}: errored {exc}")
+    record("xslt", failures)
+
+
+def test_identity_streaming_c14n():
+    failures = []
+    for row in FAMILIES["streaming_c14n"]:
+        try:
+            with_comments = bool(row["with_comments"])
+            canonical = moxml.Streaming.canonicalize(
+                row["input"], with_comments=with_comments
+            )
+            if canonical != row["canonical"]:
+                failures.append(
+                    f"{row['id']}: canonical got {canonical!r}, "
+                    f"want {row['canonical']!r}"
+                )
+            digest = moxml.Streaming.digest(
+                row["input"], with_comments=with_comments
+            )
+            if digest != row["digest"]:
+                failures.append(
+                    f"{row['id']}: digest got {digest!r}, "
+                    f"want {row['digest']!r}"
+                )
+        except Exception as exc:  # noqa: BLE001 - row failure is reported
+            failures.append(f"{row['id']}: errored {exc}")
+    record("streaming_c14n", failures)
+
+
+def _schematron_finding_row(finding):
+    return {
+        "kind": finding["kind"],
+        "pattern_id": finding["pattern_id"],
+        "rule_context": finding["rule_context"],
+        "assertion_id": finding["assertion_id"],
+        "role": finding["role"],
+        "test": finding["test"],
+        "message": finding["message"],
+        "path": finding["path"],
+        "line": finding["line"],
+        "column": finding["column"],
+    }
+
+
+def test_identity_schematron():
+    failures = []
+    for row in FAMILIES["schematron"]:
+        try:
+            schema = moxml.SchematronSchema(row["schema"])
+            findings = schema.validate(row["xml"], phase=row.get("phase"))
+            got = [_schematron_finding_row(finding) for finding in findings]
+            if got != row["findings"]:
+                failures.append(
+                    f"{row['id']}: findings got {got!r}, "
+                    f"want {row['findings']!r}"
+                )
+        except Exception as exc:  # noqa: BLE001 - row failure is reported
+            failures.append(f"{row['id']}: errored {exc}")
+    record("schematron", failures)
