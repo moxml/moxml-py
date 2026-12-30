@@ -871,3 +871,312 @@ def test_spans_count_a_leading_utf8_bom():
     doc = moxml.parse(data)
     assert doc.node_span(doc.root()) == (3, 7)
     assert doc.element_rows()[0]["span"] == (3, 7)
+
+
+# -- Schematron --------------------------------------------------------
+
+NOTE_SCH = """<schema xmlns="http://purl.oclc.org/dsdl/schematron" id="items">
+  <title>Items</title>
+  <ns prefix="ex" uri="urn:ex"/>
+  <phase id="ids-only"><active pattern="ids"/></phase>
+  <pattern id="ids">
+    <rule context="item">
+      <let name="id" value="@id"/>
+      <assert id="id-unique" role="error"
+              test="count(//*[@id = $id]) = 1">duplicate id <value-of select="$id"/></assert>
+      <report id="missing-id" role="warning"
+              test="not(@id)">item has no id</report>
+    </rule>
+  </pattern>
+  <pattern id="root">
+    <rule context="root">
+      <assert id="has-item" test="item">root needs an item</assert>
+    </rule>
+  </pattern>
+</schema>"""
+
+FINDING_KEYS = {
+    "kind",
+    "pattern_id",
+    "pattern_title",
+    "rule_id",
+    "rule_context",
+    "assertion_id",
+    "role",
+    "flag",
+    "test",
+    "message",
+    "path",
+    "span",
+    "line",
+    "column",
+}
+
+
+def test_schematron_schema_validate_and_findings():
+    schema = moxml.SchematronSchema(NOTE_SCH)
+    assert schema.query_binding == "xpath1"
+    assert schema.title == "Items"
+    assert schema.schema_id == "items"
+    assert schema.default_phase is None
+    assert schema.namespaces["ex"] == "urn:ex"
+    assert [pattern["id"] for pattern in schema.patterns] == ["ids", "root"]
+    assert schema.patterns[0]["rule_count"] == 1
+    assert schema.phases == [
+        {"id": "ids-only", "active_patterns": ["ids"], "let_count": 0}
+    ]
+
+    xml = '<root>\n  <item id="a"/>\n  <item id="a"/>\n  <item/>\n</root>'
+    findings = schema.validate(xml)
+    assert all(set(finding) == FINDING_KEYS for finding in findings)
+    duplicates = [
+        finding for finding in findings
+        if finding["assertion_id"] == "id-unique"
+    ]
+    assert len(duplicates) == 3
+    first = duplicates[0]
+    assert first["kind"] == "assert"
+    assert first["pattern_id"] == "ids"
+    assert first["rule_context"] == "item"
+    assert first["role"] == "error"
+    assert first["message"] == "duplicate id a"
+    assert first["path"] == "/root[1]/item[1]"
+    assert first["line"] == 2
+    assert first["column"] == 3
+    assert first["span"] == (
+        xml.index("<item"),
+        xml.index('<item id="a"/>') + len('<item id="a"/>'),
+    )
+    assert duplicates[1]["path"] == "/root[1]/item[2]"
+    assert duplicates[2]["message"] == "duplicate id"
+    assert duplicates[2]["path"] == "/root[1]/item[3]"
+    reports = [
+        finding for finding in findings
+        if finding["assertion_id"] == "missing-id"
+    ]
+    assert len(reports) == 1
+    assert reports[0]["kind"] == "report"
+    assert reports[0]["message"] == "item has no id"
+    assert reports[0]["path"] == "/root[1]/item[3]"
+    assert reports[0]["line"] == 4
+    assert schema.valid("<root><item id='a'/></root>") is True
+    assert schema.valid("<root/>") is False
+    assert schema.check(xml) == {
+        "valid": False,
+        "failed_assertions": 3,
+        "reports": 1,
+        "total": 4,
+    }
+
+    # An explicit phase deactivates the other pattern's rules.
+    assert schema.validate("<root/>", phase="ids-only") == []
+    assert schema.valid("<root/>", phase="ids-only") is True
+    assert schema.check("<root/>") == {
+        "valid": False,
+        "failed_assertions": 1,
+        "reports": 0,
+        "total": 1,
+    }
+
+
+def test_schematron_document_input_and_function_form():
+    schema = moxml.SchematronSchema(NOTE_SCH)
+    doc = moxml.parse("<root><item id='a'/><item id='a'/></root>")
+    findings = schema.validate(doc)
+    assert findings
+    assert all(finding["line"] is None for finding in findings)
+    assert findings[0]["path"] == "/root[1]/item[1]"
+
+    assert moxml.schematron_validate(
+        "<root><item id='a'/></root>", NOTE_SCH
+    ) == []
+    assert moxml.schematron_validate("<root/>", schema)
+    with pytest.raises(ValueError):
+        moxml.SchematronSchema("<schema/>")
+    with pytest.raises(TypeError):
+        moxml.schematron_validate("<root/>", 42)
+
+
+def test_schematron_from_file(tmp_path):
+    path = tmp_path / "schema.sch"
+    path.write_text(NOTE_SCH, encoding="utf-8")
+    schema = moxml.SchematronSchema.from_file(str(path))
+    assert schema.valid("<root/>") is False
+    assert schema.valid("<root><item id='a'/></root>") is True
+
+
+# -- XSLT --------------------------------------------------------------
+
+NOTE_XSLT = """<xsl:stylesheet xmlns:xsl="http://www.w3.org/1999/XSL/Transform" version="1.0">
+  <xsl:param name="label" select="'default'"/>
+  <xsl:template match="/"><out count="{count(//item)}"><xsl:value-of select="$label"/></out></xsl:template>
+</xsl:stylesheet>"""
+
+
+def test_xslt_stylesheet_apply_and_transform():
+    sheet = moxml.Stylesheet(NOTE_XSLT)
+    doc = moxml.parse("<root><item/><item/></root>")
+    out = sheet.apply_to_string(doc)
+    assert "<out count=\"2\">default</out>" in out
+    out = sheet.apply_to_string(doc, params={"label": "hi"})
+    assert "<out count=\"2\">hi</out>" in out
+    result = sheet.apply_to(doc, params={"label": "hi"})
+    assert result.name(result.root()) == "out"
+    assert result.text(result.root()) == "hi"
+
+    transformed = moxml.xslt_transform(
+        "<root><item/><item/></root>", NOTE_XSLT, params={"label": "x"}
+    )
+    assert "<out count=\"2\">x</out>" in transformed
+    assert "<out count=\"2\">default</out>" in moxml.xslt_transform(
+        doc, sheet
+    )
+    with pytest.raises(ValueError):
+        moxml.Stylesheet("<xsl:stylesheet")
+    with pytest.raises(TypeError):
+        moxml.xslt_transform("<root/>", 42)
+
+
+def test_xslt_from_file(tmp_path):
+    path = tmp_path / "style.xsl"
+    path.write_text(NOTE_XSLT, encoding="utf-8")
+    sheet = moxml.Stylesheet.from_file(str(path))
+    assert "<out count=\"0\">default</out>" in sheet.apply_to_string("<root/>")
+
+
+# -- Streaming C14N / digest ------------------------------------------
+
+
+class _ChunkedReader:
+    def __init__(self, data, size=7):
+        self._data = data
+        self._size = size
+        self._pos = 0
+
+    def read(self, n=-1):
+        take = self._size if n is None or n < 0 else min(n, self._size)
+        chunk = self._data[self._pos:self._pos + take]
+        self._pos += len(chunk)
+        return chunk
+
+
+def test_streaming_matches_dom_canonical_bytes():
+    cases = [
+        ('<r b="2" a="1"/>', False),
+        ("<r><!--c--><a/></r>", False),
+        ("<r><!--c--><a/></r>", True),
+        ('<n:r xmlns:n="urn:n" xmlns:m="urn:m"><n:a m:k="v"/></n:r>', False),
+        ("<r><![CDATA[<raw> & data]]></r>", False),
+        ("<r>café — naïve</r>", False),
+    ]
+    for xml, with_comments in cases:
+        want = moxml.canonicalize_xml(xml, with_comments=with_comments)
+        want_digest = moxml.canonical_digest_xml(xml, with_comments=with_comments)
+        assert moxml.Streaming.canonicalize(xml, with_comments=with_comments) == want
+        assert moxml.Streaming.canonicalize(xml.encode(), with_comments=with_comments) == want
+        assert moxml.Streaming.digest(xml, with_comments=with_comments) == want_digest
+        assert moxml.Streaming.digest(xml.encode(), with_comments=with_comments) == want_digest
+
+
+def test_streaming_pulls_file_like_sources_in_chunks():
+    xml = '<r xmlns:p="urn:p"><a p:k="v">text é</a><!--c--></r>'
+    want = moxml.canonicalize_xml(xml, with_comments=True)
+    digest = moxml.Streaming.digest(xml, with_comments=True)
+    for make_source in (
+        lambda: _ChunkedReader(xml),
+        lambda: _ChunkedReader(xml.encode(), size=5),
+    ):
+        assert moxml.Streaming.canonicalize(make_source(), with_comments=True) == want
+        assert moxml.Streaming.digest(make_source(), with_comments=True) == digest
+
+
+def test_streaming_enforces_the_untrusted_profile_bounds():
+    with pytest.raises(moxml.DoctypeForbiddenError):
+        moxml.Streaming.canonicalize('<!DOCTYPE r><r/>')
+    with pytest.raises(moxml.MoxmlError):
+        moxml.Streaming.canonicalize("<r>" + "x" * 10000 + "</r>", max_buffer_bytes=64)
+    with pytest.raises(moxml.DepthLimitError):
+        moxml.Streaming.digest("<a><b><c/></b></a>", max_depth=2)
+    with pytest.raises(ValueError):
+        moxml.Streaming.canonicalize("<a>")
+    with pytest.raises(TypeError):
+        moxml.Streaming.digest(42)
+
+
+# -- XSD / RELAX NG files and schema sets ------------------------------
+
+
+def test_xsd_and_relaxng_from_file_and_xsd_set(tmp_path):
+    xsd_path = tmp_path / "note.xsd"
+    xsd_path.write_text(NOTE_XSD, encoding="utf-8")
+    from_file = moxml.XsdSchema.from_file(str(xsd_path))
+    assert from_file.valid("<note><to>x</to></note>") is True
+    assert from_file.valid("<note><wrong/></note>") is False
+    from_set = moxml.XsdSchema.from_set([str(xsd_path)])
+    assert from_set.valid("<note><to>x</to></note>") is True
+    assert from_set.valid("<note><wrong/></note>") is False
+
+    rng_path = tmp_path / "note.rng"
+    rng_path.write_text(NOTE_RNG, encoding="utf-8")
+    rng = moxml.RelaxNgSchema.from_file(str(rng_path))
+    assert rng.valid("<note><to>x</to></note>") is True
+    assert rng.valid("<note><bogus/></note>") is False
+
+
+# -- Capability report -------------------------------------------------
+
+
+CAPABILITY_KEYS = sorted(
+    [
+        "parse",
+        "dom",
+        "xpath",
+        "xpath2",
+        "css",
+        "xsd",
+        "xsd_set",
+        "relaxng",
+        "schematron",
+        "xslt",
+        "c14n",
+        "streaming",
+        "digest",
+        "html",
+        "signature",
+        "source_spans",
+        "parse_error_positions",
+        "recover_diagnostics",
+        "untrusted_profile",
+        "data_plane_rows",
+        "unified",
+    ]
+)
+
+
+def test_capabilities_report():
+    report = moxml.capabilities()
+    assert sorted(report) == CAPABILITY_KEYS
+    assert all(isinstance(value, bool) for value in report.values())
+    for face in (
+        "parse",
+        "dom",
+        "xpath",
+        "css",
+        "xsd",
+        "xsd_set",
+        "relaxng",
+        "schematron",
+        "xslt",
+        "c14n",
+        "streaming",
+        "digest",
+        "html",
+        "signature",
+        "source_spans",
+        "parse_error_positions",
+        "untrusted_profile",
+        "data_plane_rows",
+    ):
+        assert report[face] is True, face
+    for face in ("xpath2", "recover_diagnostics", "unified"):
+        assert report[face] is False, face

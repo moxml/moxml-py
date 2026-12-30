@@ -215,6 +215,64 @@ asserts the required decision and reason code.
   `signature_method`, `canonicalization_method`, `references` with
   `digest_value` and `transforms`, and `signature_value` bytes).
 
+### ISO Schematron
+
+- `SchematronSchema(schema_source)` / `SchematronSchema.from_file(path)` —
+  compiles an ISO/IEC 19757-3 schema (native moxml-rs validator: XPath 1.0
+  rules, patterns, phases, `let` variables, `assert`/`report`). Exposes
+  `query_binding`, `title`, `schema_id`, `default_phase`, `namespaces`,
+  `patterns` and `phases`.
+- `validate(xml_or_doc, *, phase=None, ...)` returns the findings as dicts
+  `{"kind", "pattern_id", "pattern_title", "rule_id", "rule_context",
+  "assertion_id", "role", "flag", "test", "message", "path", "span",
+  "line", "column"}` (empty when no `assert` failed); `valid(...)` returns
+  a bool; `check(...)` returns `{"valid", "failed_assertions", "reports",
+  "total"}`. `schematron_validate(xml_or_doc, schema, *, phase=None, ...)`
+  is the one-call form (`schema` is a source string or a compiled
+  `SchematronSchema`).
+
+### XSLT
+
+- `Stylesheet(source)` / `Stylesheet.from_file(path)` — compiles an XSLT
+  stylesheet. `apply_to_string(xml_or_doc, *, params=None, ...)` returns
+  the engine-serialized output (fragments and text output preserved);
+  `apply_to(xml_or_doc, *, params=None, ...)` parses the output into a
+  `Document` (non-XML output raises `ValueError`). `params` are top-level
+  stylesheet string parameters.
+- `xslt_transform(xml_or_doc, stylesheet, *, params=None, ...)` — the
+  one-call form (`stylesheet` is a source string or a compiled
+  `Stylesheet`); returns the serialized output string.
+
+### Streaming C14N and digest
+
+- `Streaming.canonicalize(source, *, with_comments=False, chunk_size=None,
+  max_buffer_bytes=None, max_depth=None)` — bounded-memory Inclusive C14N
+  1.0 over the incremental event pipeline; returns the same committed
+  bytes as `canonicalize_xml`.
+- `Streaming.digest(source, *, ...)` — the lowercase SHA-256 hex digest of
+  the streaming canonical form.
+- `source` is `str`, `bytes`, or a file-like object whose `read(size)`
+  returns `bytes` or `str`; chunks are pulled on demand (never the whole
+  document). The untrusted-document profile applies: DOCTYPE is rejected,
+  nesting is capped (`max_depth`, default 256) and pipeline-owned
+  buffering is bounded (`max_buffer_bytes`, default 1 MiB).
+
+### Runtime capability report
+
+- `capabilities()` — the faces this binding serves, under the model's
+  capability names (`parse`, `dom`, `xpath`, `xpath2`, `css`, `xsd`,
+  `xsd_set`, `relaxng`, `schematron`, `xslt`, `c14n`, `streaming`,
+  `digest`, `html`, `signature`, `source_spans`, `parse_error_positions`,
+  `recover_diagnostics`, `untrusted_profile`, `data_plane_rows`,
+  `unified`). The same key set is reported by every runtime.
+
+### XSD files and schema sets
+
+- `XsdSchema.from_file(path)` compiles an XSD file (relative imports
+  resolve against the file's directory); `XsdSchema.from_set(paths)`
+  compiles a schema set whose documents merge into one schema.
+- `RelaxNgSchema.from_file(path)` compiles a RELAX NG schema file.
+
 ## Source spans and diagnostics
 
 Positions are 1-based: `line` splits on `\n` and `column` counts
@@ -262,7 +320,29 @@ half-open ranges into the bytes passed to the parser):
 | Recover diagnostics | `ParseDiagnostic.line` / `.column` | — | `parse_diagnostics` entries with `:line` / `:column` where engine reports | — |
 | Node full byte spans | `Document::node_span` / `node_source_span` / `attribute_spans`; `ElementRow.span` | `Document.node_span` / `node_source_span` / `attribute_spans`; `element_rows()` `span` / `attribute_spans` | `Node#source_span` nil (`source_spans: false` capability gate) | not exposed |
 | Node start byte offset | `Document::start_tag_span` | `Document.start_tag_span` | `Node#byte_offset` (leptris only) | not exposed |
-| Validation findings | XSD `line`/`column`/`path`/`span`; Schematron `location`; RELAX NG `line`/`column` | XSD/RELAX NG dicts `line`/`column`/`path` | XSD `line`/`column`/`path` where engine reports | `Schema.validate` returns string rows only |
+| Validation findings | XSD `line`/`column`/`path`/`span`; Schematron `location`; RELAX NG `line`/`column` | XSD/RELAX NG/Schematron dicts `line`/`column`/`path` | XSD `line`/`column`/`path` where engine reports | `Schema.validate` returns string rows only |
+
+Cross-runtime feature matrix (moxml#922):
+
+| Face | moxml-rs | moxml-py | moxml-ruby | moxml-ts |
+|---|---|---|---|---|
+| XPath 1.0 evaluation | `Document::xpath` / `XPathEvaluator` | `Document.xpath` / `xpath()` | `Document#xpath` | `Document.xpath` / `xpathTyped` |
+| XPath 2.0 / 3.1 lane | gap | gap | `Moxml::XPath2` (#897) | gap |
+| CSS selectors | `at_css` / `css` | `Document.css` / `css_to_xpath` | `Moxml::Css` / `#at_css` | `cssToXPath` / `querySelector` |
+| XSD validation | `xsd::Schema` | `XsdSchema` / `xsd_validate` | `Context#xsd` / `Moxml::XSD` | `compileXsd` / `Schema` |
+| XSD schema sets | `Schema::compile_set` | `XsdSchema.from_set` / `from_file` | `Context#xsd_set` / `xsd_file` | `compileXsdSet` |
+| RELAX NG | `relaxng::Schema` | `RelaxNgSchema` / `relaxng_validate` / `from_file` | `Context#relaxng` | gap (wasm export) |
+| ISO Schematron | `schematron::SchematronSchema` | `SchematronSchema` / `schematron_validate` | gap | gap |
+| Streaming C14N + digest | `pipeline::Pipeline` | `Streaming.canonicalize` / `Streaming.digest` | `Moxml::Streaming` (#894) | gap |
+| HTML5 parse | `Document::parse_html` | `parse_html` | `Context#parse_html` | `parseHtml` (engine tier) |
+| Source spans | `Document::node_span` etc. | `Document.node_span` etc. | gap (`source_spans: false`) | gap |
+| Parse error positions | `Error::line_column` | `MoxmlError.line` / `.column` / `.offset` | `ParseError#line` etc. | `ParseError.line` / `.column` / `.offset` |
+| Recover diagnostics | `ParseDiagnostic` | gap | `parse_diagnostics` | gap |
+| Untrusted-document profile | `ParserPolicy` | `parse(..., allow_doctype, max_entity_expansion, max_depth)` | `ParsePolicy` (#896) | `parse(xml, options)` (#64/#68) |
+| XML Signature | `signature::*` (#72) | `sign_xml` / `verify_signature` / `Key` | `Moxml::Signature` | gap |
+| XSLT | `xslt::Stylesheet` | `Stylesheet` / `xslt_transform` | `Context#xslt` | gap |
+| Runtime capability report | `moxml::capabilities()` | `moxml.capabilities()` | `Adapter.capabilities` (#493) | `capabilities()` |
+| Data plane rows | `Document::element_rows` | `Document.element_rows()` | row contract / `lazy_bulk_rows` | `Document.elementRows()` |
 
 ## Conformance
 
@@ -270,9 +350,13 @@ half-open ranges into the bytes passed to the parser):
 Python tier serves (`builtin_lexical`, `schema_wildcards`,
 `entity_registry`, `c14n`) against the vendored conformance dataset
 (snapshot of `moxml/moxml-rs` `tests/data/moxml-conformance.json` at
-v0.1.10) — 0 divergences; missing rows are failures. The SOTA 2.0 faces
-(XPath, CSS, XSD, RELAX NG, HTML, SAX, Reader, iterparse, XML
-Signature) are covered by behavioral tests in the same suite.
+v0.1.10) — 0 divergences; missing rows are failures. The SOTA 2.0/3.0
+faces (XPath, CSS, XSD files/sets, RELAX NG, Schematron, XSLT, streaming
+C14N/digest, HTML, SAX, Reader, iterparse, XML Signature, the runtime
+capability report) are covered by behavioral tests in the same suite.
+`tests/test_identity.py` runs the cross-runtime identity corpus
+(moxml/moxml-testsuite `tests/identity-corpus.json`), reporting
+`unsupported` for families this tier does not serve.
 
 ## Development
 
