@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "generator": "moxml 0.6.89",
+  "generator": "moxml 0.6.90",
   "cases": {
     "roundtrip": [
       {
@@ -1726,6 +1726,318 @@
         "with_comments": false,
         "canonical": "<r></r>",
         "digest": "20d13f6a6d17add4bb57119c483c110df7677045f874667a018ab2702e2f6247"
+      }
+    ],
+    "yaml": [
+      {
+        "id": "yaml-core-scalars",
+        "input": "# leading comment\n---\nname: Ada\ncount: 3\nratio: 1.5\nflag: true\noff: false\nempty:\nnulled: ~\nquoted: '42'\nword: yes\nhex: 0x10\noctal: 0o17\nwhen: 2020-01-02T03:04:05Z\ndate: 2020-01-02\ntrailing: v # trailing comment\n",
+        "value": {
+          "name": "Ada",
+          "count": 3,
+          "ratio": 1.5,
+          "flag": true,
+          "off": false,
+          "empty": null,
+          "nulled": null,
+          "quoted": "42",
+          "word": "yes",
+          "hex": 16,
+          "octal": 15,
+          "when": "2020-01-02T03:04:05Z",
+          "date": "2020-01-02",
+          "trailing": "v"
+        }
+      },
+      {
+        "id": "yaml-sequences-nesting",
+        "input": "items:\n  - one\n  - 2\n  - nested:\n      - true\n      - ~\nmatrix:\n  - [1, 2]\n  - [3, 4]\n",
+        "value": {
+          "items": [
+            "one",
+            2,
+            {
+              "nested": [
+                true,
+                null
+              ]
+            }
+          ],
+          "matrix": [
+            [
+              1,
+              2
+            ],
+            [
+              3,
+              4
+            ]
+          ]
+        }
+      },
+      {
+        "id": "yaml-quoted-escapes",
+        "input": "single: 'it''s'\ndouble: \"line\\nbreak\\ttab \\\"q\\\" \\u00e9\"\n",
+        "value": {
+          "single": "it's",
+          "double": "line\nbreak\ttab \"q\" é"
+        }
+      },
+      {
+        "id": "yaml-block-scalars",
+        "input": "literal: |\n  line one\n  line two\nstripped: |-\n  no newline\nfolded: >\n  joined\n  words\n",
+        "value": {
+          "literal": "line one\nline two\n",
+          "stripped": "no newline",
+          "folded": "joined words\n"
+        }
+      },
+      {
+        "id": "yaml-multi-doc-stream",
+        "input": "---\na: 1\n...\n---\nb: 2\n---\n- x\n- y\n",
+        "documents": [
+          {
+            "a": 1
+          },
+          {
+            "b": 2
+          },
+          [
+            "x",
+            "y"
+          ]
+        ]
+      },
+      {
+        "id": "yaml-multi-doc-empty-document",
+        "input": "---\na: 1\n---\n",
+        "documents": [
+          {
+            "a": 1
+          },
+          null
+        ]
+      },
+      {
+        "id": "yaml-empty-stream",
+        "input": "",
+        "documents": []
+      },
+      {
+        "id": "yaml-reject-unclosed-flow",
+        "input": "a: [1, 2\n",
+        "reject": true
+      },
+      {
+        "id": "yaml-reject-bad-indentation",
+        "input": "a:\n  b: 1\n c: 2\n",
+        "reject": true
+      },
+      {
+        "id": "yaml-reject-tab-indentation",
+        "input": "a:\n\tb: 1\n",
+        "reject": true
+      }
+    ],
+    "json": [
+      {
+        "id": "json-scalars-types",
+        "input": "{\"s\":\"text\",\"i\":42,\"neg\":-7,\"f\":1.5,\"t\":true,\"f2\":false,\"n\":null}",
+        "value": {
+          "s": "text",
+          "i": 42,
+          "neg": -7,
+          "f": 1.5,
+          "t": true,
+          "f2": false,
+          "n": null
+        }
+      },
+      {
+        "id": "json-nesting",
+        "input": "{\"a\":[1,{\"b\":[true,null,\"x\"]},[]],\"empty\":{}}",
+        "value": {
+          "a": [
+            1,
+            {
+              "b": [
+                true,
+                null,
+                "x"
+              ]
+            },
+            []
+          ],
+          "empty": {}
+        }
+      },
+      {
+        "id": "json-unicode-escapes",
+        "input": "{\"e\":\"caf\\u00e9\",\"emoji\":\"\\ud83d\\ude00\",\"cjk\":\"\\u4e2d\"}",
+        "value": {
+          "e": "café",
+          "emoji": "😀",
+          "cjk": "中"
+        }
+      },
+      {
+        "id": "json-string-escapes",
+        "input": "{\"raw\":\"line\\nbreak\\ttab \\\"quote\\\" back\\\\slash\"}",
+        "value": {
+          "raw": "line\nbreak\ttab \"quote\" back\\slash"
+        }
+      },
+      {
+        "id": "json-numbers-exponent",
+        "input": "[2.5e-1, -0.25, 12.5, 0]",
+        "value": [
+          0.25,
+          -0.25,
+          12.5,
+          0
+        ]
+      },
+      {
+        "id": "json-top-level-string",
+        "input": "\"hello\"",
+        "value": "hello"
+      },
+      {
+        "id": "json-top-level-null",
+        "input": "null",
+        "value": null
+      },
+      {
+        "id": "json-reject-missing-colon",
+        "input": "{\"a\": 1, \"b\" 2}",
+        "reject": true
+      },
+      {
+        "id": "json-reject-trailing-garbage",
+        "input": "{\"a\":1} extra",
+        "reject": true
+      },
+      {
+        "id": "json-reject-unterminated-string",
+        "input": "{\"a\": \"unterminated",
+        "reject": true
+      },
+      {
+        "id": "json-reject-unclosed-array",
+        "input": "[1, 2",
+        "reject": true
+      }
+    ],
+    "toml": [
+      {
+        "id": "toml-scalars-types",
+        "input": "# leading comment\nname = \"Ada\" # trailing comment\nport = 8080\nneg = -7\nratio = 1.5\nflag = true\noff = false\ndec = 1_000\nhex = 0x1f\noct = 0o755\nbin = 0b1010\n",
+        "value": {
+          "name": "Ada",
+          "port": 8080,
+          "neg": -7,
+          "ratio": 1.5,
+          "flag": true,
+          "off": false,
+          "dec": 1000,
+          "hex": 31,
+          "oct": 493,
+          "bin": 10
+        }
+      },
+      {
+        "id": "toml-string-forms",
+        "input": "basic = \"line\\nbreak\\ttab \\\"q\\\" \\u00e9\"\nliteral = 'C:\\path\\raw'\nmulti = \"\"\"\nfirst\nsecond\"\"\"\nmulti_literal = '''\nraw\\nline'''\n",
+        "value": {
+          "basic": "line\nbreak\ttab \"q\" é",
+          "literal": "C:\\path\\raw",
+          "multi": "first\nsecond",
+          "multi_literal": "raw\\nline"
+        }
+      },
+      {
+        "id": "toml-tables-nested",
+        "input": "[server]\nhost = \"localhost\"\nport = 8080\n\n[server.tls]\nenabled = true\n\n[client]\nretries = 3\n",
+        "value": {
+          "server": {
+            "host": "localhost",
+            "port": 8080,
+            "tls": {
+              "enabled": true
+            }
+          },
+          "client": {
+            "retries": 3
+          }
+        }
+      },
+      {
+        "id": "toml-dotted-keys-inline-tables",
+        "input": "a.b.c = 1\npoint = { x = 1, y = 2 }\nnested = { inner = { k = \"v\" } }\n",
+        "value": {
+          "a": {
+            "b": {
+              "c": 1
+            }
+          },
+          "point": {
+            "x": 1,
+            "y": 2
+          },
+          "nested": {
+            "inner": {
+              "k": "v"
+            }
+          }
+        }
+      },
+      {
+        "id": "toml-arrays-of-tables",
+        "input": "[[items]]\nname = \"one\"\ntags = [\"a\", \"b\"]\n\n[[items]]\nname = \"two\"\ntags = []\n",
+        "value": {
+          "items": [
+            {
+              "name": "one",
+              "tags": [
+                "a",
+                "b"
+              ]
+            },
+            {
+              "name": "two",
+              "tags": []
+            }
+          ]
+        }
+      },
+      {
+        "id": "toml-floats-exponent",
+        "input": "frac = 3.14159\nsmall = -0.25\nsci = 1.25e1\n",
+        "value": {
+          "frac": 3.14159,
+          "small": -0.25,
+          "sci": 12.5
+        }
+      },
+      {
+        "id": "toml-empty-document",
+        "input": "",
+        "value": {}
+      },
+      {
+        "id": "toml-reject-missing-value",
+        "input": "a = ",
+        "reject": true
+      },
+      {
+        "id": "toml-reject-duplicate-key",
+        "input": "a = 1\na = 2\n",
+        "reject": true
+      },
+      {
+        "id": "toml-reject-unclosed-array",
+        "input": "a = [1, 2\n",
+        "reject": true
       }
     ]
   }
