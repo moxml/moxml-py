@@ -27,13 +27,20 @@ use moxml::document::{
     SerializeOptions,
 };
 use moxml::entity_registry::EntityRegistry as RsEntityRegistry;
+use moxml::pipeline::{Pipeline, PipelineError};
 use moxml::reader::{self, IterparseMode, Reader as RsReader};
 use moxml::relaxng;
 use moxml::sax::{self, SaxEvent};
+use moxml::schematron;
+use moxml::schematron::{
+    Finding as SchemaFinding, FindingKind, SchematronSchema as RsSchematronSchema,
+    ValidateOptions as SchematronOptions, ValidationSummary,
+};
 use moxml::signature::{self, Key as RsKey, SignOptions, SignatureError, VerificationResult};
 use moxml::strict_admission;
 use moxml::wildcard::{Exclusion, Namespace, Wildcard as RsWildcard};
 use moxml::xpath::{self, XPathNodeKind, XPathValue, XPathVariable};
+use moxml::xslt::{self, Stylesheet as RsStylesheet};
 use moxml::{css, lexical, xsd, xsd_regex};
 
 create_exception!(
@@ -1536,6 +1543,24 @@ impl XsdSchema {
             .map_err(doc_err)
     }
 
+    /// Compiles an XSD schema from a file path (relative imports and
+    /// includes resolve against the file's directory).
+    #[staticmethod]
+    fn from_file(path: &str) -> PyResult<Self> {
+        xsd::Schema::from_file(path)
+            .map(|inner| XsdSchema { inner })
+            .map_err(doc_err)
+    }
+
+    /// Compiles a schema set: every listed file's declarations merge
+    /// into one schema (cross-document imports resolve across the set).
+    #[staticmethod]
+    fn from_set(paths: Vec<String>) -> PyResult<Self> {
+        xsd::Schema::compile_set(&paths)
+            .map(|inner| XsdSchema { inner })
+            .map_err(doc_err)
+    }
+
     /// Validates a `Document` or XML source (parsed under the safe
     /// default policy; kwargs open the policy) against this schema.
     #[pyo3(signature = (xml, *, allow_doctype=false, max_entity_expansion=None, max_depth=None))]
@@ -1652,6 +1677,15 @@ impl RelaxNgSchema {
     #[new]
     fn new(schema: &str) -> PyResult<Self> {
         relaxng::Schema::compile(schema)
+            .map(|inner| RelaxNgSchema { inner })
+            .map_err(doc_err)
+    }
+
+    /// Compiles a RELAX NG schema from a file path (relative includes
+    /// resolve against the file's directory).
+    #[staticmethod]
+    fn from_file(path: &str) -> PyResult<Self> {
+        relaxng::Schema::compile_file(path)
             .map(|inner| RelaxNgSchema { inner })
             .map_err(doc_err)
     }
@@ -2259,6 +2293,637 @@ fn py_sign_xml(
     }
 }
 
+// -- ISO Schematron face ------------------------------------------------
+
+fn schematron_finding_to_py<'py>(
+    py: Python<'py>,
+    finding: &SchemaFinding,
+    source: Option<&[u8]>,
+) -> PyResult<Bound<'py, PyDict>> {
+    let entry = PyDict::new(py);
+    entry.set_item(
+        "kind",
+        match finding.kind {
+            FindingKind::Assert => "assert",
+            FindingKind::Report => "report",
+        },
+    )?;
+    entry.set_item("pattern_id", finding.pattern_id.as_deref())?;
+    entry.set_item("pattern_title", finding.pattern_title.as_deref())?;
+    entry.set_item("rule_id", finding.rule_id.as_deref())?;
+    entry.set_item("rule_context", &finding.rule_context)?;
+    entry.set_item("assertion_id", finding.assertion_id.as_deref())?;
+    entry.set_item("role", finding.role.as_deref())?;
+    entry.set_item("flag", finding.flag.as_deref())?;
+    entry.set_item("test", &finding.test)?;
+    entry.set_item("message", &finding.message)?;
+    entry.set_item("path", &finding.location.path)?;
+    entry.set_item(
+        "span",
+        finding
+            .location
+            .span
+            .as_ref()
+            .map(|range| (range.start, range.end)),
+    )?;
+    let (line, column) = match (
+        finding.location.line,
+        finding.location.column,
+        source,
+        finding.location.span.as_ref(),
+    ) {
+        (Some(line), Some(column), _, _) => (Some(line), Some(column)),
+        (_, _, Some(bytes), Some(span)) => {
+            let (line, column) = line_column(bytes, span.start);
+            (Some(line), Some(column))
+        }
+        _ => (None, None),
+    };
+    entry.set_item("line", line)?;
+    entry.set_item("column", column)?;
+    Ok(entry)
+}
+
+fn schematron_findings_to_py<'py>(
+    py: Python<'py>,
+    findings: &[SchemaFinding],
+    source: Option<&[u8]>,
+) -> PyResult<Bound<'py, PyList>> {
+    let items = PyList::empty(py);
+    for finding in findings {
+        items.append(schematron_finding_to_py(py, finding, source)?)?;
+    }
+    Ok(items)
+}
+
+fn schematron_summary_to_py<'py>(
+    py: Python<'py>,
+    summary: &ValidationSummary,
+) -> PyResult<Bound<'py, PyDict>> {
+    let entry = PyDict::new(py);
+    entry.set_item("valid", summary.valid)?;
+    entry.set_item("failed_assertions", summary.failed_assertions)?;
+    entry.set_item("reports", summary.reports)?;
+    entry.set_item("total", summary.total)?;
+    Ok(entry)
+}
+
+/// A compiled ISO/IEC 19757-3 Schematron schema (moxml-rs
+/// `schematron::SchematronSchema`).
+#[pyclass(name = "SchematronSchema")]
+pub struct SchematronSchema {
+    inner: RsSchematronSchema,
+}
+
+impl SchematronSchema {
+    fn evaluate(
+        &self,
+        py: Python<'_>,
+        xml: &Bound<'_, PyAny>,
+        phase: Option<String>,
+        allow_doctype: bool,
+        max_entity_expansion: Option<usize>,
+        max_depth: Option<usize>,
+    ) -> PyResult<(Vec<SchemaFinding>, Option<Vec<u8>>)> {
+        let options = match phase {
+            Some(phase) => SchematronOptions::with_phase(phase),
+            None => SchematronOptions::new(),
+        };
+        if let Ok(doc) = xml.cast::<Document>() {
+            let borrowed = doc.borrow();
+            let findings = self
+                .inner
+                .validate_with_options(&borrowed.inner, &options)
+                .map_err(doc_err)?;
+            return Ok((findings, None));
+        }
+        let p = policy(allow_doctype, max_entity_expansion, max_depth);
+        let bytes = xml_source_bytes(xml)?;
+        let doc = RsDocument::parse_with(&bytes, &p).map_err(|e| parse_err(py, e, &bytes))?;
+        let findings = self
+            .inner
+            .validate_with_options(&doc, &options)
+            .map_err(doc_err)?;
+        Ok((findings, Some(bytes)))
+    }
+}
+
+#[pymethods]
+impl SchematronSchema {
+    /// Compiles a Schematron schema source.
+    #[new]
+    fn new(schema: &str) -> PyResult<Self> {
+        RsSchematronSchema::parse(schema.as_bytes())
+            .map(|inner| SchematronSchema { inner })
+            .map_err(doc_err)
+    }
+
+    /// Compiles a Schematron schema from a file path (local
+    /// `sch:include` / `sch:extends href` fragments resolve against the
+    /// file's directory).
+    #[staticmethod]
+    fn from_file(path: &str) -> PyResult<Self> {
+        RsSchematronSchema::parse_file(path)
+            .map(|inner| SchematronSchema { inner })
+            .map_err(doc_err)
+    }
+
+    /// Validates a `Document` or XML source and returns the findings as
+    /// dicts (empty = valid when no `assert` failed). `phase` selects an
+    /// explicit `sch:phase` (default: the schema's `defaultPhase` or
+    /// every pattern).
+    #[pyo3(signature = (xml, *, phase=None, allow_doctype=false, max_entity_expansion=None, max_depth=None))]
+    fn validate<'py>(
+        &self,
+        py: Python<'py>,
+        xml: &Bound<'py, PyAny>,
+        phase: Option<String>,
+        allow_doctype: bool,
+        max_entity_expansion: Option<usize>,
+        max_depth: Option<usize>,
+    ) -> PyResult<Bound<'py, PyList>> {
+        let (findings, source) = self.evaluate(
+            py,
+            xml,
+            phase,
+            allow_doctype,
+            max_entity_expansion,
+            max_depth,
+        )?;
+        schematron_findings_to_py(py, &findings, source.as_deref())
+    }
+
+    /// Whether the document is valid (no failed `sch:assert`).
+    #[pyo3(signature = (xml, *, phase=None, allow_doctype=false, max_entity_expansion=None, max_depth=None))]
+    fn valid(
+        &self,
+        py: Python<'_>,
+        xml: &Bound<'_, PyAny>,
+        phase: Option<String>,
+        allow_doctype: bool,
+        max_entity_expansion: Option<usize>,
+        max_depth: Option<usize>,
+    ) -> PyResult<bool> {
+        let (findings, _source) = self.evaluate(
+            py,
+            xml,
+            phase,
+            allow_doctype,
+            max_entity_expansion,
+            max_depth,
+        )?;
+        Ok(ValidationSummary::from_findings(&findings).valid)
+    }
+
+    /// Validates and returns the summary dict `{"valid",
+    /// "failed_assertions", "reports", "total"}`.
+    #[pyo3(signature = (xml, *, phase=None, allow_doctype=false, max_entity_expansion=None, max_depth=None))]
+    fn check<'py>(
+        &self,
+        py: Python<'py>,
+        xml: &Bound<'py, PyAny>,
+        phase: Option<String>,
+        allow_doctype: bool,
+        max_entity_expansion: Option<usize>,
+        max_depth: Option<usize>,
+    ) -> PyResult<Bound<'py, PyDict>> {
+        let (findings, _source) = self.evaluate(
+            py,
+            xml,
+            phase,
+            allow_doctype,
+            max_entity_expansion,
+            max_depth,
+        )?;
+        let summary = ValidationSummary::from_findings(&findings);
+        schematron_summary_to_py(py, &summary)
+    }
+
+    /// The query binding the schema declares (`"xpath1"`).
+    #[getter]
+    fn query_binding(&self) -> String {
+        self.inner.query_binding().as_str().to_string()
+    }
+
+    #[getter]
+    fn title(&self) -> Option<String> {
+        self.inner.title().map(str::to_string)
+    }
+
+    #[getter]
+    fn schema_id(&self) -> Option<String> {
+        self.inner.schema_id().map(str::to_string)
+    }
+
+    #[getter]
+    fn default_phase(&self) -> Option<String> {
+        self.inner.default_phase().map(str::to_string)
+    }
+
+    #[getter]
+    fn namespaces<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
+        let dict = PyDict::new(py);
+        for (prefix, uri) in self.inner.namespaces() {
+            dict.set_item(prefix, uri)?;
+        }
+        Ok(dict)
+    }
+
+    #[getter]
+    fn patterns<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyList>> {
+        let items = PyList::empty(py);
+        for pattern in self.inner.patterns() {
+            let entry = PyDict::new(py);
+            entry.set_item("id", pattern.id.as_deref())?;
+            entry.set_item("title", pattern.title.as_deref())?;
+            entry.set_item("documents", pattern.documents.as_deref())?;
+            entry.set_item("active", pattern.active)?;
+            entry.set_item("is_a", pattern.is_a.as_deref())?;
+            entry.set_item("rule_count", pattern.rule_count)?;
+            items.append(entry)?;
+        }
+        Ok(items)
+    }
+
+    #[getter]
+    fn phases<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyList>> {
+        let items = PyList::empty(py);
+        for phase in self.inner.phases() {
+            let entry = PyDict::new(py);
+            entry.set_item("id", &phase.id)?;
+            entry.set_item("active_patterns", &phase.active_patterns)?;
+            entry.set_item("let_count", phase.let_count)?;
+            items.append(entry)?;
+        }
+        Ok(items)
+    }
+}
+
+fn with_schematron_schema<T>(
+    schema: &Bound<'_, PyAny>,
+    f: impl FnOnce(&SchematronSchema) -> PyResult<T>,
+) -> PyResult<T> {
+    if let Ok(compiled) = schema.cast::<SchematronSchema>() {
+        let borrowed = compiled.borrow();
+        return f(&borrowed);
+    }
+    let source: String = schema
+        .extract()
+        .map_err(|_| PyTypeError::new_err("schema must be a str or SchematronSchema"))?;
+    let compiled = SchematronSchema::new(&source)?;
+    f(&compiled)
+}
+
+/// Compiles `schema` (Schematron source or `SchematronSchema`) and
+/// validates XML / a Document; returns the findings list.
+#[pyfunction]
+#[pyo3(name = "schematron_validate", signature = (xml, schema, *, phase=None, allow_doctype=false, max_entity_expansion=None, max_depth=None))]
+fn py_schematron_validate<'py>(
+    py: Python<'py>,
+    xml: &Bound<'py, PyAny>,
+    schema: &Bound<'py, PyAny>,
+    phase: Option<String>,
+    allow_doctype: bool,
+    max_entity_expansion: Option<usize>,
+    max_depth: Option<usize>,
+) -> PyResult<Bound<'py, PyList>> {
+    with_schematron_schema(schema, |compiled| {
+        compiled.validate(
+            py,
+            xml,
+            phase,
+            allow_doctype,
+            max_entity_expansion,
+            max_depth,
+        )
+    })
+}
+
+// -- XSLT face ----------------------------------------------------------
+
+fn string_map(params: Option<&Bound<'_, PyDict>>) -> PyResult<HashMap<String, String>> {
+    let mut map = HashMap::new();
+    if let Some(dict) = params {
+        for (key, value) in dict.iter() {
+            map.insert(key.extract::<String>()?, value.extract::<String>()?);
+        }
+    }
+    Ok(map)
+}
+
+/// A compiled XSLT stylesheet (moxml-rs `xslt::Stylesheet`).
+#[pyclass(name = "Stylesheet", unsendable)]
+pub struct Stylesheet {
+    inner: RsStylesheet,
+}
+
+#[pymethods]
+impl Stylesheet {
+    /// Compiles an XSLT stylesheet from XML source.
+    #[new]
+    fn new(source: &str) -> PyResult<Self> {
+        xslt::Stylesheet::compile(source)
+            .map(|inner| Stylesheet { inner })
+            .map_err(doc_err)
+    }
+
+    /// Compiles an XSLT stylesheet from a file path.
+    #[staticmethod]
+    fn from_file(path: &str) -> PyResult<Self> {
+        xslt::Stylesheet::compile_file(path)
+            .map(|inner| Stylesheet { inner })
+            .map_err(doc_err)
+    }
+
+    /// Transforms a `Document` or XML source and returns the
+    /// engine-serialized output (preserves fragments and text output).
+    /// `params` are top-level stylesheet string parameters.
+    #[pyo3(signature = (xml, *, params=None, allow_doctype=false, max_entity_expansion=None, max_depth=None))]
+    fn apply_to_string(
+        &self,
+        py: Python<'_>,
+        xml: &Bound<'_, PyAny>,
+        params: Option<&Bound<'_, PyDict>>,
+        allow_doctype: bool,
+        max_entity_expansion: Option<usize>,
+        max_depth: Option<usize>,
+    ) -> PyResult<String> {
+        let p = policy(allow_doctype, max_entity_expansion, max_depth);
+        let params = string_map(params)?;
+        with_document(py, xml, &p, |doc| {
+            self.inner
+                .apply_to_string_with_params(doc, &params)
+                .map_err(doc_err)
+        })
+    }
+
+    /// Transforms a `Document` or XML source and parses the result into
+    /// a `Document`. Non-XML output (output method text) raises
+    /// `ValueError`; use `apply_to_string` for non-XML output.
+    #[pyo3(signature = (xml, *, params=None, allow_doctype=false, max_entity_expansion=None, max_depth=None))]
+    fn apply_to(
+        &self,
+        py: Python<'_>,
+        xml: &Bound<'_, PyAny>,
+        params: Option<&Bound<'_, PyDict>>,
+        allow_doctype: bool,
+        max_entity_expansion: Option<usize>,
+        max_depth: Option<usize>,
+    ) -> PyResult<Document> {
+        let p = policy(allow_doctype, max_entity_expansion, max_depth);
+        let params = string_map(params)?;
+        with_document(py, xml, &p, |doc| {
+            self.inner
+                .apply_to_with_params(doc, &params)
+                .map(|inner| Document { inner })
+                .map_err(doc_err)
+        })
+    }
+}
+
+fn with_stylesheet<T>(
+    stylesheet: &Bound<'_, PyAny>,
+    f: impl FnOnce(&RsStylesheet) -> PyResult<T>,
+) -> PyResult<T> {
+    if let Ok(sheet) = stylesheet.cast::<Stylesheet>() {
+        let borrowed = sheet.borrow();
+        return f(&borrowed.inner);
+    }
+    let source: String = stylesheet
+        .extract()
+        .map_err(|_| PyTypeError::new_err("stylesheet must be a str or Stylesheet"))?;
+    let compiled = xslt::Stylesheet::compile(&source).map_err(doc_err)?;
+    f(&compiled)
+}
+
+/// Compiles `stylesheet` (XSLT source or `Stylesheet`) and transforms
+/// XML / a Document; returns the serialized output string.
+#[pyfunction]
+#[pyo3(name = "xslt_transform", signature = (xml, stylesheet, *, params=None, allow_doctype=false, max_entity_expansion=None, max_depth=None))]
+fn py_xslt_transform(
+    py: Python<'_>,
+    xml: &Bound<'_, PyAny>,
+    stylesheet: &Bound<'_, PyAny>,
+    params: Option<&Bound<'_, PyDict>>,
+    allow_doctype: bool,
+    max_entity_expansion: Option<usize>,
+    max_depth: Option<usize>,
+) -> PyResult<String> {
+    let p = policy(allow_doctype, max_entity_expansion, max_depth);
+    let params = string_map(params)?;
+    with_stylesheet(stylesheet, |compiled| {
+        with_document(py, xml, &p, |doc| {
+            compiled
+                .apply_to_string_with_params(doc, &params)
+                .map_err(doc_err)
+        })
+    })
+}
+
+// -- Streaming C14N / digest face ---------------------------------------
+
+fn pipeline_config(
+    with_comments: bool,
+    chunk_size: Option<usize>,
+    max_buffer_bytes: Option<usize>,
+    max_depth: Option<usize>,
+) -> Pipeline {
+    let mut pipeline = Pipeline::new().with_comments(with_comments);
+    if let Some(bytes) = chunk_size {
+        pipeline = pipeline.with_chunk_size(bytes);
+    }
+    if let Some(bytes) = max_buffer_bytes {
+        pipeline = pipeline.with_max_buffer_bytes(bytes);
+    }
+    if let Some(depth) = max_depth {
+        pipeline = pipeline.with_max_depth(depth);
+    }
+    pipeline
+}
+
+fn pipeline_err(error: PipelineError) -> PyErr {
+    match error {
+        PipelineError::Xml(inner) => doc_err(inner),
+        other => MoxmlError::new_err(other.to_string()),
+    }
+}
+
+/// A bounded-memory source reader over a Python file-like object:
+/// calls `read(chunk_size)` (bytes or str) and hands the model one
+/// chunk at a time.
+struct PyReader {
+    obj: Py<PyAny>,
+    chunk_size: usize,
+    pending: Vec<u8>,
+    pos: usize,
+    eof: bool,
+}
+
+impl PyReader {
+    fn new(obj: Py<PyAny>, chunk_size: usize) -> Self {
+        PyReader {
+            obj,
+            chunk_size: chunk_size.max(1),
+            pending: Vec::new(),
+            pos: 0,
+            eof: false,
+        }
+    }
+
+    fn fill(&mut self) -> std::io::Result<bool> {
+        let read = Python::attach(|py| -> PyResult<Vec<u8>> {
+            let result = self.obj.call_method1(py, "read", (self.chunk_size,))?;
+            let bound = result.bind(py);
+            if bound.is_none() {
+                return Ok(Vec::new());
+            }
+            if let Ok(bytes) = bound.cast::<PyBytes>() {
+                return Ok(bytes.as_bytes().to_vec());
+            }
+            if let Ok(text) = bound.cast::<PyString>() {
+                return Ok(text.to_str()?.as_bytes().to_vec());
+            }
+            Err(PyTypeError::new_err(
+                "stream source read() must return bytes or str",
+            ))
+        });
+        match read {
+            Ok(chunk) if chunk.is_empty() => {
+                self.eof = true;
+                self.pending.clear();
+                self.pos = 0;
+                Ok(false)
+            }
+            Ok(chunk) => {
+                self.pending = chunk;
+                self.pos = 0;
+                Ok(true)
+            }
+            Err(err) => Err(std::io::Error::other(err.to_string())),
+        }
+    }
+}
+
+impl std::io::Read for PyReader {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        if self.pos >= self.pending.len() && (self.eof || !self.fill()?) {
+            return Ok(0);
+        }
+        let count = buf.len().min(self.pending.len() - self.pos);
+        buf[..count].copy_from_slice(&self.pending[self.pos..self.pos + count]);
+        self.pos += count;
+        Ok(count)
+    }
+}
+
+fn with_stream_source<T>(
+    source: &Bound<'_, PyAny>,
+    chunk_size: usize,
+    f: impl FnOnce(&mut dyn std::io::Read) -> PyResult<T>,
+) -> PyResult<T> {
+    if let Ok(text) = source.cast::<PyString>() {
+        let mut cursor = std::io::Cursor::new(text.to_str()?.as_bytes().to_vec());
+        return f(&mut cursor);
+    }
+    if let Ok(bytes) = source.cast::<PyBytes>() {
+        let mut cursor = std::io::Cursor::new(bytes.as_bytes().to_vec());
+        return f(&mut cursor);
+    }
+    if source.hasattr("read")? {
+        let mut reader = PyReader::new(source.clone().unbind(), chunk_size);
+        return f(&mut reader);
+    }
+    Err(PyTypeError::new_err(
+        "source must be str, bytes, or a file-like object with read()",
+    ))
+}
+
+/// The bounded-memory streaming face: Inclusive C14N 1.0 and its
+/// SHA-256 digest over the incremental event pipeline (the same
+/// committed bytes as `canonicalize_xml` / `canonical_digest_xml`).
+/// A `source` is `str`, `bytes`, or a file-like object whose
+/// `read(size)` returns `bytes` or `str`; chunks are pulled on demand.
+#[pyclass(name = "Streaming")]
+pub struct Streaming;
+
+#[pymethods]
+impl Streaming {
+    /// Streams the Canonical form of `source`. Comments are dropped
+    /// unless `with_comments=True`.
+    #[staticmethod]
+    #[pyo3(signature = (source, *, with_comments=false, chunk_size=None, max_buffer_bytes=None, max_depth=None))]
+    fn canonicalize(
+        source: &Bound<'_, PyAny>,
+        with_comments: bool,
+        chunk_size: Option<usize>,
+        max_buffer_bytes: Option<usize>,
+        max_depth: Option<usize>,
+    ) -> PyResult<String> {
+        let pipeline = pipeline_config(with_comments, chunk_size, max_buffer_bytes, max_depth);
+        let chunk = chunk_size.unwrap_or(64 * 1024);
+        with_stream_source(source, chunk, |reader| {
+            let mut output: Vec<u8> = Vec::new();
+            pipeline
+                .canonicalize(reader, &mut output)
+                .map_err(pipeline_err)?;
+            String::from_utf8(output)
+                .map_err(|e| MoxmlError::new_err(format!("canonical output is not UTF-8: {e}")))
+        })
+    }
+
+    /// Streams the Canonical form of `source` into an incremental
+    /// SHA-256 digest (lowercase hex).
+    #[staticmethod]
+    #[pyo3(signature = (source, *, with_comments=false, chunk_size=None, max_buffer_bytes=None, max_depth=None))]
+    fn digest(
+        source: &Bound<'_, PyAny>,
+        with_comments: bool,
+        chunk_size: Option<usize>,
+        max_buffer_bytes: Option<usize>,
+        max_depth: Option<usize>,
+    ) -> PyResult<String> {
+        let pipeline = pipeline_config(with_comments, chunk_size, max_buffer_bytes, max_depth);
+        let chunk = chunk_size.unwrap_or(64 * 1024);
+        with_stream_source(source, chunk, |reader| {
+            let (digest, _stats) = pipeline.digest(reader).map_err(pipeline_err)?;
+            Ok(digest)
+        })
+    }
+}
+
+/// The runtime capability report: the faces this binding serves, under
+/// the model's capability names (the same key set on every runtime).
+#[pyfunction]
+fn capabilities<'py>(py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
+    let report = PyDict::new(py);
+    for (key, value) in [
+        ("parse", true),
+        ("dom", true),
+        ("xpath", true),
+        ("xpath2", false),
+        ("css", true),
+        ("xsd", xsd::supported()),
+        ("xsd_set", true),
+        ("relaxng", relaxng::supported()),
+        ("schematron", schematron::supported()),
+        ("xslt", xslt::supported()),
+        ("c14n", true),
+        ("streaming", true),
+        ("digest", true),
+        ("html", true),
+        ("signature", true),
+        ("source_spans", true),
+        ("parse_error_positions", true),
+        ("recover_diagnostics", false),
+        ("untrusted_profile", true),
+        ("data_plane_rows", true),
+        ("unified", false),
+    ] {
+        report.set_item(key, value)?;
+    }
+    Ok(report)
+}
+
 /// The extension's version string.
 #[pyfunction]
 fn version() -> &'static str {
@@ -2281,6 +2946,9 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<XPathResult>()?;
     m.add_class::<XsdSchema>()?;
     m.add_class::<RelaxNgSchema>()?;
+    m.add_class::<SchematronSchema>()?;
+    m.add_class::<Stylesheet>()?;
+    m.add_class::<Streaming>()?;
     m.add_class::<Reader>()?;
     m.add_class::<IterParse>()?;
     m.add_class::<Key>()?;
@@ -2322,6 +2990,9 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(py_to_html, m)?)?;
     m.add_function(wrap_pyfunction!(py_xsd_validate, m)?)?;
     m.add_function(wrap_pyfunction!(py_relaxng_validate, m)?)?;
+    m.add_function(wrap_pyfunction!(py_schematron_validate, m)?)?;
+    m.add_function(wrap_pyfunction!(py_xslt_transform, m)?)?;
+    m.add_function(wrap_pyfunction!(capabilities, m)?)?;
     m.add_function(wrap_pyfunction!(py_sax_events, m)?)?;
     m.add_function(wrap_pyfunction!(py_iterparse, m)?)?;
     m.add_function(wrap_pyfunction!(py_sign_xml, m)?)?;
