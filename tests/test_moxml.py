@@ -1332,6 +1332,14 @@ def test_toml_datetime_shapes():
     assert frac.microsecond == 123456  # sub-microsecond digits truncate
 
 
+def test_toml_datetime_outside_python_range_raises():
+    # TOML allows year 0000 and leap seconds; Python datetime does not.
+    with pytest.raises(moxml.MoxmlError, match="not representable"):
+        moxml.parse_toml("a = 0000-01-01\n")
+    with pytest.raises(moxml.MoxmlError, match="not representable"):
+        moxml.parse_toml("a = 1979-05-27T23:59:60Z\n")
+
+
 def test_toml_serialize_round_trip():
     value = {
         "name": "Ada",

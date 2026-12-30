@@ -291,7 +291,8 @@ over yeptris and teptris):
   `datetime.time` (sub-microsecond digits truncate to microseconds);
   `serialize_toml` takes a top-level dict and accepts the same datetime
   objects. TOML has no null: `None` raises `TypeError`, as do non-str
-  table keys.
+  table keys. A TOML datetime outside Python's datetime range (year
+  0000, a leap second) raises `MoxmlError`.
 - Conversions accept dict, list/tuple (as sequences/arrays), str, int
   (64-bit range; wider integers raise `MoxmlError`), float, bool and
   None (YAML/JSON). Other Python types raise `TypeError` naming the

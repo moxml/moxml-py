@@ -3224,6 +3224,15 @@ fn toml_value_to_py<'py>(py: Python<'py>, value: &fmt_toml::Value) -> PyResult<B
     }
 }
 
+/// A Python datetime constructor rejection (a TOML datetime outside
+/// Python's datetime range, e.g. year 0000 or a leap second) as
+/// `MoxmlError`.
+fn unrepresentable_toml_datetime(error: PyErr) -> PyErr {
+    MoxmlError::new_err(format!(
+        "TOML datetime is not representable as a Python datetime: {error}"
+    ))
+}
+
 fn toml_datetime_to_py<'py>(
     py: Python<'py>,
     datetime: &fmt_toml::Datetime,
@@ -3232,8 +3241,9 @@ fn toml_datetime_to_py<'py>(
     match datetime.kind {
         fmt_toml::DatetimeKind::Offset => {
             let offset = datetime.offset_seconds.unwrap_or(0);
-            let delta = PyDelta::new(py, 0, offset, 0, true)?;
-            let tz = PyTzInfo::fixed_offset(py, delta)?;
+            let delta =
+                PyDelta::new(py, 0, offset, 0, true).map_err(unrepresentable_toml_datetime)?;
+            let tz = PyTzInfo::fixed_offset(py, delta).map_err(unrepresentable_toml_datetime)?;
             let value = PyDateTime::new(
                 py,
                 datetime.year,
@@ -3244,7 +3254,8 @@ fn toml_datetime_to_py<'py>(
                 datetime.second,
                 microsecond,
                 Some(&tz),
-            )?;
+            )
+            .map_err(unrepresentable_toml_datetime)?;
             Ok(value.into_any())
         }
         fmt_toml::DatetimeKind::LocalDateTime => {
@@ -3258,21 +3269,27 @@ fn toml_datetime_to_py<'py>(
                 datetime.second,
                 microsecond,
                 None,
-            )?;
+            )
+            .map_err(unrepresentable_toml_datetime)?;
             Ok(value.into_any())
         }
         fmt_toml::DatetimeKind::Date => {
-            Ok(PyDate::new(py, datetime.year, datetime.month, datetime.day)?.into_any())
+            let value = PyDate::new(py, datetime.year, datetime.month, datetime.day)
+                .map_err(unrepresentable_toml_datetime)?;
+            Ok(value.into_any())
         }
-        fmt_toml::DatetimeKind::Time => Ok(PyTime::new(
-            py,
-            datetime.hour,
-            datetime.minute,
-            datetime.second,
-            microsecond,
-            None,
-        )?
-        .into_any()),
+        fmt_toml::DatetimeKind::Time => {
+            let value = PyTime::new(
+                py,
+                datetime.hour,
+                datetime.minute,
+                datetime.second,
+                microsecond,
+                None,
+            )
+            .map_err(unrepresentable_toml_datetime)?;
+            Ok(value.into_any())
+        }
     }
 }
 
