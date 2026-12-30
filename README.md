@@ -65,6 +65,11 @@ signed = moxml.sign_xml(
 )
 print(moxml.verify_signature(signed, key)["valid"])   # True
 rsa_key = moxml.Key.from_pem(open("key.pem").read())  # RSA-SHA256 is the default
+
+# YAML, JSON and TOML format faces
+print(moxml.parse_yaml("name: Ada\nitems: [one, two]\n"))
+print(moxml.serialize_json({"name": "Ada"}))          # {"name":"Ada"}
+print(moxml.parse_toml('name = "Ada"\n[server]\nport = 8080\n'))
 ```
 
 ## Surface
@@ -257,6 +262,48 @@ asserts the required decision and reason code.
   nesting is capped (`max_depth`, default 256) and pipeline-owned
   buffering is bounded (`max_buffer_bytes`, default 1 MiB).
 
+### Format faces: YAML, JSON and TOML
+
+The engine-family serializer faces (moxml-rs `yaml`, `json` and `toml`
+over yeptris and teptris):
+
+- `parse_yaml(input)` — parses a YAML 1.2 document into Python values
+  (dict, list, str, int, float, bool, None). Typing is the YAML 1.2
+  core schema (`yes`/`no` stay strings; `0x10`/`0o17` are ints;
+  `.inf`/`.nan` are floats); timestamps stay ISO strings and explicit
+  tags resolve to their inner value. A multi-document stream answers
+  its first document; an empty or comment-only stream raises
+  `MoxmlError`.
+- `parse_yaml_all(input)` — every document of a YAML stream as a list
+  (one entry per `---` document; an empty document is `None`; an empty
+  stream is `[]`).
+- `serialize_yaml(value)` — YAML text (`yeptris::to_string`).
+  datetime/date/time values serialize as ISO 8601 strings (they parse
+  back as strings).
+- `parse_json(input)` / `serialize_json(value)` — JSON over
+  `yeptris::json`. `serialize_json` is the engine's byte-minimal form
+  (a container root closes with a trailing newline); JSON object keys
+  must be `str`, and datetime/date/time are rejected (`TypeError`, JSON
+  has no date type).
+- `parse_toml(input)` / `serialize_toml(value)` — TOML over
+  `moxml::toml`. The four TOML datetime shapes map to
+  `datetime.datetime` (aware/naive), `datetime.date` and
+  `datetime.time` (sub-microsecond digits truncate to microseconds);
+  `serialize_toml` takes a top-level dict and accepts the same datetime
+  objects. TOML has no null: `None` raises `TypeError`, as do non-str
+  table keys.
+- Conversions accept dict, list/tuple (as sequences/arrays), str, int
+  (64-bit range; wider integers raise `MoxmlError`), float, bool and
+  None (YAML/JSON). Other Python types raise `TypeError` naming the
+  type. YAML mapping keys may be any scalar; sequence or mapping keys
+  have no Python dict equivalent and raise `TypeError` on parse.
+- Engine errors raise `MoxmlError` with the same positional attributes
+  as XML parse failures: YAML and TOML failures carry 1-based
+  `line`/`column` when the engine reports a position; JSON parse
+  failures carry `offset` (the engine's byte position) plus the derived
+  `line`/`column`. `offset` is `None` for YAML/TOML failures (those
+  engines report line/column only).
+
 ### Runtime capability report
 
 - `capabilities()` — the faces this binding serves, under the model's
@@ -264,7 +311,8 @@ asserts the required decision and reason code.
   `xsd_set`, `relaxng`, `schematron`, `xslt`, `c14n`, `streaming`,
   `digest`, `html`, `signature`, `source_spans`, `parse_error_positions`,
   `recover_diagnostics`, `untrusted_profile`, `data_plane_rows`,
-  `unified`). The same key set is reported by every runtime.
+  `unified`, `yaml`, `json`, `toml`). The same key set is reported by
+  every runtime.
 
 ### XSD files and schema sets
 
@@ -335,6 +383,7 @@ Cross-runtime feature matrix (moxml#922):
 | ISO Schematron | `schematron::SchematronSchema` | `SchematronSchema` / `schematron_validate` | gap | gap |
 | Streaming C14N + digest | `pipeline::Pipeline` | `Streaming.canonicalize` / `Streaming.digest` | `Moxml::Streaming` (#894) | gap |
 | HTML5 parse | `Document::parse_html` | `parse_html` | `Context#parse_html` | `parseHtml` (engine tier) |
+| YAML / JSON / TOML faces | `yaml::parse` / `json::parse` / `toml::parse` + serialize | `parse_yaml` / `parse_yaml_all` / `serialize_yaml`, `parse_json` / `serialize_json`, `parse_toml` / `serialize_toml` | gap | `parseYaml` / `parseYamlAll` / `serializeYaml`, `parseJson` / `serializeJson`, `parseToml` / `serializeToml` |
 | Source spans | `Document::node_span` etc. | `Document.node_span` etc. | gap (`source_spans: false`) | gap |
 | Parse error positions | `Error::line_column` | `MoxmlError.line` / `.column` / `.offset` | `ParseError#line` etc. | `ParseError.line` / `.column` / `.offset` |
 | Recover diagnostics | `ParseDiagnostic` | gap | `parse_diagnostics` | gap |
@@ -374,6 +423,10 @@ v0.1.10) — 0 divergences; missing rows are failures. The SOTA 2.0/3.0
 faces (XPath, CSS, XSD files/sets, RELAX NG, Schematron, XSLT, streaming
 C14N/digest, HTML, SAX, Reader, iterparse, XML Signature, the runtime
 capability report) are covered by behavioral tests in the same suite.
+The YAML/JSON/TOML format faces (parse/serialize round trips,
+multi-document YAML streams, TOML datetime/table/array shapes, the
+error taxonomy, capability keys, unsupported-value conversion errors)
+are covered by behavioral tests there too.
 `tests/test_identity.py` runs the cross-runtime identity corpus
 (moxml/moxml-testsuite `tests/identity-corpus.json`), reporting
 `unsupported` for families this tier does not serve.

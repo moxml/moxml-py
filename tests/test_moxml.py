@@ -6,7 +6,9 @@ c14n) through the bindings — the vendored dataset is a snapshot of
 moxml/moxml-rs tests/data/moxml-conformance.json at v0.1.10.
 """
 
+import datetime
 import json
+import math
 from pathlib import Path
 
 import pytest
@@ -1123,6 +1125,277 @@ def test_xsd_and_relaxng_from_file_and_xsd_set(tmp_path):
     assert rng.valid("<note><bogus/></note>") is False
 
 
+# -- Format faces: YAML / JSON / TOML ---------------------------------
+
+
+def test_yaml_parse_core_schema_values():
+    value = moxml.parse_yaml(
+        "name: Ada\n"
+        "items:\n"
+        "  - one\n"
+        "  - 2\n"
+        "ratio: 1.5\n"
+        "hex: 0x10\n"
+        "octal: 0o17\n"
+        "flag: true\n"
+        "empty:\n"
+        "quoted: '42'\n"
+        "untyped: yes\n"
+    )
+    assert value == {
+        "name": "Ada",
+        "items": ["one", 2],
+        "ratio": 1.5,
+        "hex": 16,
+        "octal": 15,
+        "flag": True,
+        "empty": None,
+        "quoted": "42",
+        "untyped": "yes",  # YAML 1.2 core schema: yes/no are strings
+    }
+
+
+def test_yaml_parse_anchors_tags_and_timestamps():
+    assert moxml.parse_yaml("a: &x {k: 1}\nb: *x\n") == {
+        "a": {"k": 1},
+        "b": {"k": 1},
+    }
+    # explicit tags resolve to their inner value; timestamps stay ISO strings
+    assert moxml.parse_yaml("a: !!str 42\nb: !custom hi\n") == {
+        "a": "42",
+        "b": "hi",
+    }
+    assert moxml.parse_yaml("when: 2020-01-02T03:04:05Z\n") == {
+        "when": "2020-01-02T03:04:05Z"
+    }
+    assert moxml.parse_yaml("~") is None
+    assert moxml.parse_yaml("- 1\n- 2\n") == [1, 2]
+
+
+def test_yaml_parse_scalar_edge_values():
+    value = moxml.parse_yaml("big: 9223372036854775808\nnan: .nan\ninf: .inf\n")
+    assert value["big"] == 2**63
+    assert math.isnan(value["nan"])
+    assert value["inf"] == math.inf
+
+
+def test_yaml_parse_all_multi_document():
+    assert moxml.parse_yaml_all("---\na: 1\n---\na: 2\n") == [{"a": 1}, {"a": 2}]
+    assert moxml.parse_yaml_all("---\n") == [None]
+    assert moxml.parse_yaml_all("") == []
+    assert moxml.parse_yaml_all("# comment\n") == []
+    # the single-document face answers the first document
+    assert moxml.parse_yaml("---\na: 1\n---\na: 2\n") == {"a": 1}
+
+
+def test_yaml_serialize_round_trip():
+    value = {
+        "name": "Ada",
+        "items": [1, 2.5, True, None, "x"],
+        "nested": {"a": "b c", "n": "42"},
+        "unicode": "é中",
+    }
+    text = moxml.serialize_yaml(value)
+    assert moxml.parse_yaml(text) == value
+    assert moxml.serialize_yaml([1, 2]) == "- 1\n- 2"
+    assert moxml.serialize_yaml(None) == "null"
+    assert moxml.serialize_yaml("hi") == "hi"
+    # scalar non-string keys and tuples serialize
+    assert moxml.parse_yaml(moxml.serialize_yaml({1: "a", None: "b"})) == {
+        1: "a",
+        None: "b",
+    }
+    assert moxml.parse_yaml(moxml.serialize_yaml((1, 2))) == [1, 2]
+
+
+def test_yaml_serialize_datetimes_as_iso_strings():
+    stamp = datetime.datetime(2020, 1, 2, 3, 4, 5, tzinfo=datetime.timezone.utc)
+    assert moxml.parse_yaml(moxml.serialize_yaml({"when": stamp})) == {
+        "when": "2020-01-02T03:04:05+00:00"
+    }
+    assert (
+        moxml.parse_yaml(moxml.serialize_yaml(datetime.date(2020, 1, 2)))
+        == "2020-01-02"
+    )
+
+
+def test_yaml_error_taxonomy():
+    with pytest.raises(moxml.MoxmlError) as excinfo:
+        moxml.parse_yaml("a:\n  b: 1\n c: 2\n")
+    exc = excinfo.value
+    assert isinstance(exc, ValueError)
+    assert (exc.line, exc.column) == (3, 2)
+    assert exc.offset is None
+    with pytest.raises(moxml.MoxmlError) as excinfo:
+        moxml.parse_yaml("")
+    assert "empty YAML stream" in str(excinfo.value)
+    assert excinfo.value.line is None
+    with pytest.raises(moxml.MoxmlError):
+        moxml.parse_yaml_all("a: 1\n---\n[unclosed\n")
+
+
+def test_yaml_unsupported_values_raise():
+    with pytest.raises(TypeError, match="set"):
+        moxml.serialize_yaml({1, 2})
+    with pytest.raises(TypeError, match="tuple"):
+        moxml.serialize_yaml({(1, 2): "x"})
+    with pytest.raises(moxml.MoxmlError):
+        moxml.serialize_yaml(2**200)
+    with pytest.raises(TypeError):
+        moxml.parse_yaml("? [1, 2]\n: x\n")  # unhashable mapping key
+
+
+def test_json_parse_and_serialize_round_trip():
+    assert moxml.parse_json(
+        '{"name":"Ada","n":1,"x":1.5,"ok":true,"z":null,"a":[1,2]}'
+    ) == {
+        "name": "Ada",
+        "n": 1,
+        "x": 1.5,
+        "ok": True,
+        "z": None,
+        "a": [1, 2],
+    }
+    assert moxml.parse_json("42") == 42
+    value = {"name": "Ada", "items": [1, {"b": None}], "ok": True}
+    text = moxml.serialize_json(value)
+    assert json.loads(text) == value
+    # byte-minimal engine output; a container root closes with a newline
+    assert moxml.serialize_json({"a": 1}) == '{"a":1}\n'
+    assert moxml.serialize_json([1, 2]) == "[1,2]\n"
+    assert moxml.serialize_json("x") == '"x"'
+
+
+def test_json_error_taxonomy():
+    with pytest.raises(moxml.MoxmlError) as excinfo:
+        moxml.parse_json('{\n "a": 1,\n "b": \n}')
+    exc = excinfo.value
+    assert isinstance(exc, ValueError)
+    assert (exc.line, exc.column, exc.offset) == (4, 1, 18)
+    with pytest.raises(moxml.MoxmlError) as excinfo:
+        moxml.parse_json('{"a": }')
+    assert (excinfo.value.line, excinfo.value.column, excinfo.value.offset) == (
+        1,
+        7,
+        6,
+    )
+
+
+def test_json_unsupported_values_raise():
+    with pytest.raises(TypeError, match="object"):
+        moxml.serialize_json(object())
+    with pytest.raises(TypeError, match="datetime"):
+        moxml.serialize_json({"at": datetime.datetime(2020, 1, 2)})
+    with pytest.raises(TypeError, match="JSON object keys must be str"):
+        moxml.serialize_json({1: "a"})
+    with pytest.raises(TypeError):
+        moxml.parse_json(b'{"a":1}')
+
+
+def test_toml_parse_tables_arrays_and_datetimes():
+    assert moxml.parse_toml(
+        'name = "Ada"\nport = 8080\nratio = 1.5\nflag = true\n'
+        'tags = ["a", "b"]\n[server]\nhost = "localhost"\n'
+        "[[items]]\nname = 'one'\n[[items]]\nname = 'two'\n"
+    ) == {
+        "name": "Ada",
+        "port": 8080,
+        "ratio": 1.5,
+        "flag": True,
+        "tags": ["a", "b"],
+        "server": {"host": "localhost"},
+        "items": [{"name": "one"}, {"name": "two"}],
+    }
+    assert moxml.parse_toml("") == {}
+    assert moxml.parse_toml("a.b.c = 1\n") == {"a": {"b": {"c": 1}}}
+    assert moxml.parse_toml("a = {b = 1, c = 'x'}\n") == {
+        "a": {"b": 1, "c": "x"}
+    }
+
+
+def test_toml_datetime_shapes():
+    parsed = moxml.parse_toml(
+        "offset = 1979-05-27T07:32:00Z\n"
+        "local = 1979-05-27T07:32:00\n"
+        "date = 1979-05-27\n"
+        "time = 07:32:00\n"
+        "frac = 1979-05-27T07:32:00.123456789+05:30\n"
+    )
+    assert parsed["offset"] == datetime.datetime(
+        1979, 5, 27, 7, 32, tzinfo=datetime.timezone.utc
+    )
+    assert parsed["local"] == datetime.datetime(1979, 5, 27, 7, 32)
+    assert parsed["date"] == datetime.date(1979, 5, 27)
+    assert parsed["time"] == datetime.time(7, 32)
+    frac = parsed["frac"]
+    assert frac.utcoffset() == datetime.timedelta(hours=5, minutes=30)
+    assert frac.microsecond == 123456  # sub-microsecond digits truncate
+
+
+def test_toml_serialize_round_trip():
+    value = {
+        "name": "Ada",
+        "flag": True,
+        "count": 3,
+        "ratio": 1.5,
+        "tags": ["a", "b"],
+        "server": {"host": "localhost", "ports": [80, 443]},
+        "items": [{"name": "one"}, {"name": "two"}],
+        "offset": datetime.datetime(
+            2020, 1, 2, 3, 4, 5, tzinfo=datetime.timezone.utc
+        ),
+        "local": datetime.datetime(2020, 1, 2, 3, 4, 5),
+        "date": datetime.date(2020, 1, 2),
+        "time": datetime.time(3, 4, 5, 500000),
+    }
+    text = moxml.serialize_toml(value)
+    assert moxml.parse_toml(text) == value
+    assert "name = 'Ada'" in text
+
+
+def test_toml_error_taxonomy():
+    with pytest.raises(moxml.MoxmlError) as excinfo:
+        moxml.parse_toml("a = \n")
+    exc = excinfo.value
+    assert isinstance(exc, ValueError)
+    assert (exc.line, exc.column) == (1, 5)
+    assert exc.offset is None
+    with pytest.raises(moxml.MoxmlError) as excinfo:
+        moxml.parse_toml("a = 1\na = 2\n")
+    assert (excinfo.value.line, excinfo.value.column) == (2, 6)
+
+
+def test_toml_unsupported_values_raise():
+    with pytest.raises(TypeError, match="None"):
+        moxml.serialize_toml({"a": None})
+    with pytest.raises(TypeError, match="keys must be str"):
+        moxml.serialize_toml({1: "a"})
+    with pytest.raises(TypeError, match="top level"):
+        moxml.serialize_toml([1, 2])
+    with pytest.raises(TypeError, match="object"):
+        moxml.serialize_toml({"a": object()})
+    with pytest.raises(moxml.MoxmlError):
+        moxml.serialize_toml({"a": 2**70})
+    with pytest.raises(moxml.MoxmlError):
+        moxml.serialize_toml(
+            {"a": datetime.time(1, 2, tzinfo=datetime.timezone.utc)}
+        )
+
+
+def test_format_faces_are_exported_and_reported():
+    for name in (
+        "parse_yaml",
+        "parse_yaml_all",
+        "serialize_yaml",
+        "parse_json",
+        "serialize_json",
+        "parse_toml",
+        "serialize_toml",
+    ):
+        assert name in moxml.__all__
+        assert callable(getattr(moxml, name))
+
+
 # -- Capability report -------------------------------------------------
 
 
@@ -1149,6 +1422,9 @@ CAPABILITY_KEYS = sorted(
         "untrusted_profile",
         "data_plane_rows",
         "unified",
+        "yaml",
+        "json",
+        "toml",
     ]
 )
 
@@ -1176,6 +1452,9 @@ def test_capabilities_report():
         "parse_error_positions",
         "untrusted_profile",
         "data_plane_rows",
+        "yaml",
+        "json",
+        "toml",
     ):
         assert report[face] is True, face
     for face in ("xpath2", "recover_diagnostics", "unified"):

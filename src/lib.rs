@@ -15,7 +15,11 @@ use std::collections::HashMap;
 use pyo3::create_exception;
 use pyo3::exceptions::{PyStopIteration, PyTypeError, PyValueError};
 use pyo3::prelude::*;
-use pyo3::types::{PyBool, PyBytes, PyDict, PyFloat, PyIterator, PyList, PyString};
+use pyo3::types::{
+    PyBool, PyBytes, PyDate, PyDateAccess, PyDateTime, PyDelta, PyDict, PyFloat, PyInt, PyIterator,
+    PyList, PyString, PyTime, PyTimeAccess, PyTuple, PyTzInfo, PyTzInfoAccess,
+};
+use pyo3::IntoPyObjectExt;
 
 use moxml::c14n::{
     canonical_digest_xml as rs_canonical_digest_xml, canonicalize_xml as rs_canonicalize_xml,
@@ -27,6 +31,7 @@ use moxml::document::{
     SerializeOptions,
 };
 use moxml::entity_registry::EntityRegistry as RsEntityRegistry;
+use moxml::json as fmt_json;
 use moxml::pipeline::{Pipeline, PipelineError};
 use moxml::reader::{self, IterparseMode, Reader as RsReader};
 use moxml::relaxng;
@@ -38,9 +43,12 @@ use moxml::schematron::{
 };
 use moxml::signature::{self, Key as RsKey, SignOptions, SignatureError, VerificationResult};
 use moxml::strict_admission;
+use moxml::toml as fmt_toml;
 use moxml::wildcard::{Exclusion, Namespace, Wildcard as RsWildcard};
 use moxml::xpath::{self, XPathNodeKind, XPathValue, XPathVariable};
 use moxml::xslt::{self, Stylesheet as RsStylesheet};
+use moxml::yaml as fmt_yaml;
+use moxml::yeptris;
 use moxml::{css, lexical, xsd, xsd_regex};
 
 create_exception!(
@@ -2891,6 +2899,604 @@ impl Streaming {
     }
 }
 
+// -- Format faces: YAML, JSON and TOML ----------------------------------
+//
+// The engine-family faces of moxml-rs (`moxml::yaml`, `moxml::json`,
+// `moxml::toml` over yeptris and teptris). Every conversion here is
+// Python-object shaping; the engines own parsing and serialization.
+// YAML/JSON values share the `yeptris::Value` tree; TOML is a
+// `teptris::Value` with native datetimes.
+
+/// The engine's positional report folded into a yeptris error message
+/// (`"(line L, column C)"`). `(None, None)` when the message carries
+/// no position.
+fn engine_line_column(message: &str) -> (Option<usize>, Option<usize>) {
+    let Some(body) = message.strip_suffix(')') else {
+        return (None, None);
+    };
+    let Some((_, position)) = body.rsplit_once(" (line ") else {
+        return (None, None);
+    };
+    let Some((line, column)) = position.split_once(", column ") else {
+        return (None, None);
+    };
+    match (line.parse::<usize>(), column.parse::<usize>()) {
+        (Ok(line), Ok(column)) => (Some(line), Some(column)),
+        _ => (None, None),
+    }
+}
+
+/// A format-engine failure as `MoxmlError`, with 1-based `line`/`column`
+/// attached when the engine reported a position (`offset` stays None:
+/// these engines report line/column only).
+fn format_err(
+    py: Python<'_>,
+    message: String,
+    line: Option<usize>,
+    column: Option<usize>,
+) -> PyErr {
+    position_err(py, message, None, line, column)
+}
+
+/// A parse failure as `MoxmlError` with the positional attributes
+/// (`line`/`column` 1-based, `offset` in input bytes) the XML error
+/// contract carries.
+fn position_err(
+    py: Python<'_>,
+    message: String,
+    offset: Option<usize>,
+    line: Option<usize>,
+    column: Option<usize>,
+) -> PyErr {
+    let err = MoxmlError::new_err(message);
+    let value = err.value(py);
+    let _ = value.setattr("offset", offset);
+    let _ = value.setattr("line", line);
+    let _ = value.setattr("column", column);
+    err
+}
+
+/// A yeptris (YAML/JSON) engine failure as `MoxmlError`.
+fn engine_err(py: Python<'_>, e: yeptris::Error) -> PyErr {
+    let message = e.to_string();
+    let (line, column) = engine_line_column(&message);
+    format_err(py, message, line, column)
+}
+
+/// A yeptris JSON parse failure as `MoxmlError`. The engine reports a
+/// byte offset (`"not strict JSON at byte N"`); the binding turns it
+/// into the same 1-based `line`/`column` and byte `offset` the XML
+/// parse errors carry.
+fn json_err(py: Python<'_>, e: yeptris::Error, source: &str) -> PyErr {
+    let message = e.to_string();
+    if let Some(offset) = message
+        .strip_prefix("not strict JSON at byte ")
+        .and_then(|byte| byte.trim_end().parse::<usize>().ok())
+    {
+        let (line, column) = line_column(source.as_bytes(), offset);
+        return position_err(py, message, Some(offset), Some(line), Some(column));
+    }
+    let (line, column) = engine_line_column(&message);
+    format_err(py, message, line, column)
+}
+
+/// A teptris (TOML) engine failure as `MoxmlError`.
+fn toml_err(py: Python<'_>, e: fmt_toml::Error) -> PyErr {
+    match e {
+        fmt_toml::Error::Parse(parse) => {
+            let line = (parse.line != 0).then_some(parse.line);
+            let column = (parse.column != 0).then_some(parse.column);
+            format_err(py, parse.to_string(), line, column)
+        }
+        fmt_toml::Error::Engine(error) => {
+            let message = error.to_string();
+            let (line, column) = engine_line_column(&message);
+            format_err(py, message, line, column)
+        }
+    }
+}
+
+/// The Python type name for conversion diagnostics.
+fn py_type_name(obj: &Bound<'_, PyAny>) -> String {
+    obj.get_type()
+        .name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_else(|_| "object".to_string())
+}
+
+fn unsupported_value(format: &str, obj: &Bound<'_, PyAny>) -> PyErr {
+    PyTypeError::new_err(format!(
+        "{format} cannot serialize a value of type {}",
+        py_type_name(obj)
+    ))
+}
+
+/// The maximum container nesting accepted when converting Python
+/// values to engine values (the engines' own writer depth cap is 1000).
+const MAX_VALUE_DEPTH: usize = 1000;
+
+/// Whether a YAML mapping key converts to a Python hashable (a
+/// sequence or mapping key has no Python dict key equivalent).
+fn is_hashable_key(value: &yeptris::Value) -> bool {
+    match value {
+        yeptris::Value::Sequence(_) | yeptris::Value::Mapping(_) => false,
+        yeptris::Value::Tagged(tagged) => is_hashable_key(&tagged.value),
+        _ => true,
+    }
+}
+
+/// A `yeptris::Value` (YAML/JSON) as Python objects: dict, list, str,
+/// int, float, bool, None. A tagged node resolves to its inner value
+/// (Python values carry no YAML tag).
+fn engine_value_to_py<'py>(py: Python<'py>, value: &yeptris::Value) -> PyResult<Bound<'py, PyAny>> {
+    match value {
+        yeptris::Value::Null => Ok(py.None().into_bound(py)),
+        yeptris::Value::Bool(flag) => Ok(PyBool::new(py, *flag).to_owned().into_any()),
+        yeptris::Value::Number(yeptris::Number::I64(number)) => {
+            Ok((*number).into_bound_py_any(py)?)
+        }
+        yeptris::Value::Number(yeptris::Number::U64(number)) => {
+            Ok((*number).into_bound_py_any(py)?)
+        }
+        yeptris::Value::Number(yeptris::Number::F64(number)) => {
+            Ok(PyFloat::new(py, *number).into_any())
+        }
+        yeptris::Value::String(text) => Ok(PyString::new(py, text).into_any()),
+        yeptris::Value::Sequence(items) => {
+            let list = PyList::empty(py);
+            for item in items {
+                list.append(engine_value_to_py(py, item)?)?;
+            }
+            Ok(list.into_any())
+        }
+        yeptris::Value::Mapping(mapping) => {
+            let dict = PyDict::new(py);
+            for (key, item) in &mapping.0 {
+                if !is_hashable_key(key) {
+                    return Err(PyTypeError::new_err(
+                        "YAML mapping key is a sequence or mapping, which is not hashable in Python",
+                    ));
+                }
+                dict.set_item(engine_value_to_py(py, key)?, engine_value_to_py(py, item)?)?;
+            }
+            Ok(dict.into_any())
+        }
+        yeptris::Value::Tagged(tagged) => engine_value_to_py(py, &tagged.value),
+    }
+}
+
+#[derive(Clone, Copy)]
+enum TextFormat {
+    Yaml,
+    Json,
+}
+
+impl TextFormat {
+    fn name(self) -> &'static str {
+        match self {
+            TextFormat::Yaml => "YAML",
+            TextFormat::Json => "JSON",
+        }
+    }
+}
+
+/// A Python mapping key as an engine value: YAML takes any scalar key
+/// (str, int, float, bool, None); JSON object keys are strings only.
+fn py_to_engine_key(key: &Bound<'_, PyAny>, format: TextFormat) -> PyResult<yeptris::Value> {
+    if matches!(format, TextFormat::Json) {
+        let Ok(text) = key.cast::<PyString>() else {
+            return Err(PyTypeError::new_err(format!(
+                "JSON object keys must be str (got {})",
+                py_type_name(key)
+            )));
+        };
+        return Ok(yeptris::Value::String(text.to_str()?.to_owned()));
+    }
+    if key.is_none() {
+        return Ok(yeptris::Value::Null);
+    }
+    if let Ok(flag) = key.cast::<PyBool>() {
+        return Ok(yeptris::Value::Bool(flag.is_true()));
+    }
+    if let Ok(number) = key.cast::<PyInt>() {
+        if let Ok(value) = number.extract::<i64>() {
+            return Ok(yeptris::Value::Number(yeptris::Number::I64(value)));
+        }
+        if let Ok(value) = number.extract::<u64>() {
+            return Ok(yeptris::Value::Number(yeptris::Number::U64(value)));
+        }
+        return Err(MoxmlError::new_err(format!(
+            "{} mapping keys must fit in 64 bits",
+            format.name()
+        )));
+    }
+    if let Ok(number) = key.cast::<PyFloat>() {
+        return Ok(yeptris::Value::Number(yeptris::Number::F64(number.value())));
+    }
+    if let Ok(text) = key.cast::<PyString>() {
+        return Ok(yeptris::Value::String(text.to_str()?.to_owned()));
+    }
+    Err(PyTypeError::new_err(format!(
+        "{} mapping keys must be str, int, float, bool or None (got {})",
+        format.name(),
+        py_type_name(key)
+    )))
+}
+
+/// A Python value as a `yeptris::Value` (YAML/JSON). YAML accepts
+/// datetime/date/time as ISO 8601 strings; JSON rejects them (JSON has
+/// no date type).
+fn py_to_engine_value(
+    obj: &Bound<'_, PyAny>,
+    format: TextFormat,
+    depth: usize,
+) -> PyResult<yeptris::Value> {
+    if depth > MAX_VALUE_DEPTH {
+        return Err(MoxmlError::new_err(format!(
+            "{} value nesting exceeds {MAX_VALUE_DEPTH} levels",
+            format.name()
+        )));
+    }
+    if obj.is_none() {
+        return Ok(yeptris::Value::Null);
+    }
+    if let Ok(flag) = obj.cast::<PyBool>() {
+        return Ok(yeptris::Value::Bool(flag.is_true()));
+    }
+    if let Ok(number) = obj.cast::<PyInt>() {
+        if let Ok(value) = number.extract::<i64>() {
+            return Ok(yeptris::Value::Number(yeptris::Number::I64(value)));
+        }
+        if let Ok(value) = number.extract::<u64>() {
+            return Ok(yeptris::Value::Number(yeptris::Number::U64(value)));
+        }
+        return Err(MoxmlError::new_err(format!(
+            "{} integers must fit in 64 bits",
+            format.name()
+        )));
+    }
+    if let Ok(number) = obj.cast::<PyFloat>() {
+        return Ok(yeptris::Value::Number(yeptris::Number::F64(number.value())));
+    }
+    if let Ok(text) = obj.cast::<PyString>() {
+        return Ok(yeptris::Value::String(text.to_str()?.to_owned()));
+    }
+    if matches!(format, TextFormat::Yaml)
+        && (obj.is_instance_of::<PyDateTime>()
+            || obj.is_instance_of::<PyDate>()
+            || obj.is_instance_of::<PyTime>())
+    {
+        let text = obj.call_method0("isoformat")?.extract::<String>()?;
+        return Ok(yeptris::Value::String(text));
+    }
+    if let Ok(list) = obj.cast::<PyList>() {
+        let mut items = Vec::with_capacity(list.len());
+        for item in list.iter() {
+            items.push(py_to_engine_value(&item, format, depth + 1)?);
+        }
+        return Ok(yeptris::Value::Sequence(items));
+    }
+    if let Ok(tuple) = obj.cast::<PyTuple>() {
+        let mut items = Vec::with_capacity(tuple.len());
+        for item in tuple.iter() {
+            items.push(py_to_engine_value(&item, format, depth + 1)?);
+        }
+        return Ok(yeptris::Value::Sequence(items));
+    }
+    if let Ok(dict) = obj.cast::<PyDict>() {
+        let mut mapping = yeptris::Mapping(Vec::with_capacity(dict.len()));
+        for (key, item) in dict.iter() {
+            mapping.insert(
+                py_to_engine_key(&key, format)?,
+                py_to_engine_value(&item, format, depth + 1)?,
+            );
+        }
+        return Ok(yeptris::Value::Mapping(mapping));
+    }
+    Err(unsupported_value(format.name(), obj))
+}
+
+/// A `teptris::Value` as Python objects: dict, list, str, int, float,
+/// bool, and datetime.datetime / datetime.date / datetime.time for the
+/// four TOML datetime shapes (sub-microsecond nanoseconds truncate to
+/// microseconds, as Python datetime has no finer resolution).
+fn toml_value_to_py<'py>(py: Python<'py>, value: &fmt_toml::Value) -> PyResult<Bound<'py, PyAny>> {
+    match value {
+        fmt_toml::Value::String(text) => Ok(PyString::new(py, text).into_any()),
+        fmt_toml::Value::Integer(number) => Ok((*number).into_bound_py_any(py)?),
+        fmt_toml::Value::Float(number) => Ok(PyFloat::new(py, *number).into_any()),
+        fmt_toml::Value::Boolean(flag) => Ok(PyBool::new(py, *flag).to_owned().into_any()),
+        fmt_toml::Value::Datetime(datetime) => toml_datetime_to_py(py, datetime),
+        fmt_toml::Value::Array(items) => {
+            let list = PyList::empty(py);
+            for item in items {
+                list.append(toml_value_to_py(py, item)?)?;
+            }
+            Ok(list.into_any())
+        }
+        fmt_toml::Value::Table(table) => {
+            let dict = PyDict::new(py);
+            for (key, item) in table.iter() {
+                dict.set_item(key, toml_value_to_py(py, item)?)?;
+            }
+            Ok(dict.into_any())
+        }
+    }
+}
+
+fn toml_datetime_to_py<'py>(
+    py: Python<'py>,
+    datetime: &fmt_toml::Datetime,
+) -> PyResult<Bound<'py, PyAny>> {
+    let microsecond = datetime.nanosecond / 1000;
+    match datetime.kind {
+        fmt_toml::DatetimeKind::Offset => {
+            let offset = datetime.offset_seconds.unwrap_or(0);
+            let delta = PyDelta::new(py, 0, offset, 0, true)?;
+            let tz = PyTzInfo::fixed_offset(py, delta)?;
+            let value = PyDateTime::new(
+                py,
+                datetime.year,
+                datetime.month,
+                datetime.day,
+                datetime.hour,
+                datetime.minute,
+                datetime.second,
+                microsecond,
+                Some(&tz),
+            )?;
+            Ok(value.into_any())
+        }
+        fmt_toml::DatetimeKind::LocalDateTime => {
+            let value = PyDateTime::new(
+                py,
+                datetime.year,
+                datetime.month,
+                datetime.day,
+                datetime.hour,
+                datetime.minute,
+                datetime.second,
+                microsecond,
+                None,
+            )?;
+            Ok(value.into_any())
+        }
+        fmt_toml::DatetimeKind::Date => {
+            Ok(PyDate::new(py, datetime.year, datetime.month, datetime.day)?.into_any())
+        }
+        fmt_toml::DatetimeKind::Time => Ok(PyTime::new(
+            py,
+            datetime.hour,
+            datetime.minute,
+            datetime.second,
+            microsecond,
+            None,
+        )?
+        .into_any()),
+    }
+}
+
+fn datetime_to_toml(datetime: &Bound<'_, PyDateTime>) -> PyResult<fmt_toml::Datetime> {
+    let offset = datetime.call_method0("utcoffset")?;
+    let (kind, offset_seconds) = if offset.is_none() {
+        (fmt_toml::DatetimeKind::LocalDateTime, None)
+    } else {
+        let total: f64 = offset.call_method0("total_seconds")?.extract()?;
+        if !total.is_finite() || total.fract() != 0.0 || (total as i64) % 60 != 0 {
+            return Err(MoxmlError::new_err(
+                "TOML datetime offsets must be whole minutes",
+            ));
+        }
+        if total.abs() > 23.0 * 3600.0 + 59.0 * 60.0 {
+            return Err(MoxmlError::new_err(
+                "TOML datetime offsets must be within -23:59 and +23:59",
+            ));
+        }
+        (fmt_toml::DatetimeKind::Offset, Some(total as i32))
+    };
+    Ok(fmt_toml::Datetime {
+        kind,
+        year: datetime.get_year(),
+        month: datetime.get_month(),
+        day: datetime.get_day(),
+        hour: datetime.get_hour(),
+        minute: datetime.get_minute(),
+        second: datetime.get_second(),
+        nanosecond: datetime.get_microsecond() * 1000,
+        offset_seconds,
+    })
+}
+
+fn py_to_toml_table(dict: &Bound<'_, PyDict>, depth: usize) -> PyResult<fmt_toml::Table> {
+    let mut entries = Vec::with_capacity(dict.len());
+    for (key, item) in dict.iter() {
+        let Ok(py_key) = key.cast::<PyString>() else {
+            return Err(PyTypeError::new_err(format!(
+                "TOML table keys must be str (got {})",
+                py_type_name(&key)
+            )));
+        };
+        entries.push((
+            py_key.to_str()?.to_owned(),
+            py_to_toml_value(&item, depth + 1)?,
+        ));
+    }
+    Ok(fmt_toml::Table::from_entries(entries))
+}
+
+/// A Python value as a `teptris::Value`. TOML has no null: `None`
+/// raises `TypeError`; integers must fit in i64; mapping keys must be
+/// str; datetimes map to the four TOML datetime shapes.
+fn py_to_toml_value(obj: &Bound<'_, PyAny>, depth: usize) -> PyResult<fmt_toml::Value> {
+    if depth > MAX_VALUE_DEPTH {
+        return Err(MoxmlError::new_err(format!(
+            "TOML value nesting exceeds {MAX_VALUE_DEPTH} levels"
+        )));
+    }
+    if obj.is_none() {
+        return Err(PyTypeError::new_err(
+            "TOML has no null value; None is not representable",
+        ));
+    }
+    if let Ok(flag) = obj.cast::<PyBool>() {
+        return Ok(fmt_toml::Value::Boolean(flag.is_true()));
+    }
+    if let Ok(number) = obj.cast::<PyInt>() {
+        return match number.extract::<i64>() {
+            Ok(value) => Ok(fmt_toml::Value::Integer(value)),
+            Err(_) => Err(MoxmlError::new_err(
+                "TOML integers must fit in a signed 64-bit range",
+            )),
+        };
+    }
+    if let Ok(number) = obj.cast::<PyFloat>() {
+        return Ok(fmt_toml::Value::Float(number.value()));
+    }
+    if let Ok(text) = obj.cast::<PyString>() {
+        return Ok(fmt_toml::Value::String(text.to_str()?.to_owned()));
+    }
+    if let Ok(datetime) = obj.cast::<PyDateTime>() {
+        return Ok(fmt_toml::Value::Datetime(datetime_to_toml(datetime)?));
+    }
+    if let Ok(date) = obj.cast::<PyDate>() {
+        return Ok(fmt_toml::Value::Datetime(fmt_toml::Datetime {
+            kind: fmt_toml::DatetimeKind::Date,
+            year: date.get_year(),
+            month: date.get_month(),
+            day: date.get_day(),
+            hour: 0,
+            minute: 0,
+            second: 0,
+            nanosecond: 0,
+            offset_seconds: None,
+        }));
+    }
+    if let Ok(time) = obj.cast::<PyTime>() {
+        if time.get_tzinfo().is_some() {
+            return Err(MoxmlError::new_err(
+                "TOML local times cannot carry a timezone offset",
+            ));
+        }
+        return Ok(fmt_toml::Value::Datetime(fmt_toml::Datetime {
+            kind: fmt_toml::DatetimeKind::Time,
+            year: 0,
+            month: 0,
+            day: 0,
+            hour: time.get_hour(),
+            minute: time.get_minute(),
+            second: time.get_second(),
+            nanosecond: time.get_microsecond() * 1000,
+            offset_seconds: None,
+        }));
+    }
+    if let Ok(list) = obj.cast::<PyList>() {
+        let mut items = Vec::with_capacity(list.len());
+        for item in list.iter() {
+            items.push(py_to_toml_value(&item, depth + 1)?);
+        }
+        return Ok(fmt_toml::Value::Array(items));
+    }
+    if let Ok(tuple) = obj.cast::<PyTuple>() {
+        let mut items = Vec::with_capacity(tuple.len());
+        for item in tuple.iter() {
+            items.push(py_to_toml_value(&item, depth + 1)?);
+        }
+        return Ok(fmt_toml::Value::Array(items));
+    }
+    if let Ok(dict) = obj.cast::<PyDict>() {
+        return Ok(fmt_toml::Value::Table(py_to_toml_table(dict, depth)?));
+    }
+    Err(unsupported_value("TOML", obj))
+}
+
+/// A TOML document is a table at the top level.
+fn py_to_toml_root(obj: &Bound<'_, PyAny>) -> PyResult<fmt_toml::Value> {
+    let Some(dict) = obj.cast::<PyDict>().ok() else {
+        return Err(PyTypeError::new_err(format!(
+            "TOML documents are tables at the top level; got {}",
+            py_type_name(obj)
+        )));
+    };
+    Ok(fmt_toml::Value::Table(py_to_toml_table(dict, 0)?))
+}
+
+/// Parses a YAML 1.2 document into Python values (dict, list, str,
+/// int, float, bool, None). Timestamps stay ISO strings (the YAML 1.2
+/// core schema types no timestamps) and explicit tags resolve to their
+/// inner value. An empty or comment-only stream (no document at all)
+/// raises `MoxmlError`; a multi-document stream answers its first
+/// document (use `parse_yaml_all` for the whole stream).
+#[pyfunction]
+fn parse_yaml<'py>(py: Python<'py>, input: &str) -> PyResult<Bound<'py, PyAny>> {
+    match fmt_yaml::parse(input) {
+        Ok(value) => engine_value_to_py(py, &value),
+        Err(error) => {
+            // The empty-stream verdict (NULL document, OK status)
+            // reaches the single-document face as a status-less error;
+            // name it instead of surfacing the engine's bare code.
+            if matches!(fmt_yaml::parse_stream(input), Ok(documents) if documents.is_empty()) {
+                return Err(MoxmlError::new_err("empty YAML stream: no document"));
+            }
+            Err(engine_err(py, error))
+        }
+    }
+}
+
+/// Parses a multi-document YAML stream into a list of documents (one
+/// entry per `---` document; an empty document is None).
+#[pyfunction]
+fn parse_yaml_all<'py>(py: Python<'py>, input: &str) -> PyResult<Bound<'py, PyList>> {
+    let values = fmt_yaml::parse_stream(input).map_err(|e| engine_err(py, e))?;
+    let documents = PyList::empty(py);
+    for value in &values {
+        documents.append(engine_value_to_py(py, value)?)?;
+    }
+    Ok(documents)
+}
+
+/// Serializes a Python value to YAML (`yeptris::to_string`).
+/// datetime/date/time values serialize as ISO 8601 strings.
+#[pyfunction]
+fn serialize_yaml(py: Python<'_>, value: &Bound<'_, PyAny>) -> PyResult<String> {
+    let value = py_to_engine_value(value, TextFormat::Yaml, 0)?;
+    fmt_yaml::serialize(&value).map_err(|e| engine_err(py, e))
+}
+
+/// Parses a JSON document into Python values (`yeptris::json::parse`).
+#[pyfunction]
+fn parse_json<'py>(py: Python<'py>, input: &str) -> PyResult<Bound<'py, PyAny>> {
+    let value = fmt_json::parse(input).map_err(|e| json_err(py, e, input))?;
+    engine_value_to_py(py, &value)
+}
+
+/// Serializes a Python value to JSON (`yeptris::json::serialize`; the
+/// engine's byte-minimal form, with a trailing newline after a
+/// container root).
+#[pyfunction]
+fn serialize_json(py: Python<'_>, value: &Bound<'_, PyAny>) -> PyResult<String> {
+    let value = py_to_engine_value(value, TextFormat::Json, 0)?;
+    fmt_json::serialize(&value).map_err(|e| engine_err(py, e))
+}
+
+/// Parses a TOML document into a Python dict (`moxml::toml::parse`);
+/// the four datetime shapes become datetime.datetime / datetime.date /
+/// datetime.time objects.
+#[pyfunction]
+fn parse_toml<'py>(py: Python<'py>, input: &str) -> PyResult<Bound<'py, PyAny>> {
+    let value = fmt_toml::parse(input).map_err(|e| toml_err(py, e))?;
+    toml_value_to_py(py, &value)
+}
+
+/// Serializes a top-level Python dict to TOML (`moxml::toml::serialize`).
+/// Datetimes map to the four TOML datetime shapes; `None` and non-str
+/// table keys raise TypeError (TOML has neither null nor non-string
+/// keys).
+#[pyfunction]
+fn serialize_toml(py: Python<'_>, value: &Bound<'_, PyAny>) -> PyResult<String> {
+    let value = py_to_toml_root(value)?;
+    fmt_toml::serialize(&value).map_err(|e| toml_err(py, e))
+}
+
 /// The runtime capability report: the faces this binding serves, under
 /// the model's capability names (the same key set on every runtime).
 #[pyfunction]
@@ -2918,6 +3524,9 @@ fn capabilities<'py>(py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
         ("untrusted_profile", true),
         ("data_plane_rows", true),
         ("unified", false),
+        ("yaml", true),
+        ("json", true),
+        ("toml", true),
     ] {
         report.set_item(key, value)?;
     }
@@ -2998,5 +3607,12 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(py_sign_xml, m)?)?;
     m.add_function(wrap_pyfunction!(py_verify_signature, m)?)?;
     m.add_function(wrap_pyfunction!(version, m)?)?;
+    m.add_function(wrap_pyfunction!(parse_yaml, m)?)?;
+    m.add_function(wrap_pyfunction!(parse_yaml_all, m)?)?;
+    m.add_function(wrap_pyfunction!(serialize_yaml, m)?)?;
+    m.add_function(wrap_pyfunction!(parse_json, m)?)?;
+    m.add_function(wrap_pyfunction!(serialize_json, m)?)?;
+    m.add_function(wrap_pyfunction!(parse_toml, m)?)?;
+    m.add_function(wrap_pyfunction!(serialize_toml, m)?)?;
     Ok(())
 }
