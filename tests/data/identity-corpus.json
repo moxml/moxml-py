@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "generator": "moxml 0.6.88",
+  "generator": "moxml 0.6.89",
   "cases": {
     "roundtrip": [
       {
@@ -1444,6 +1444,378 @@
           }
         ],
         "attributes": []
+      }
+    ],
+    "html5": [
+      {
+        "id": "paragraph-br",
+        "input": "<p>hi<br></p>",
+        "output": "<html><head></head><body><p>hi<br></p></body></html>"
+      },
+      {
+        "id": "implied-li-end",
+        "input": "<ul><li>one<li>two</ul>",
+        "output": "<html><head></head><body><ul><li>one</li>\n<li>two</li></ul></body></html>"
+      },
+      {
+        "id": "void-attribute",
+        "input": "<div a=1><img src=x></div>",
+        "output": "<html><head></head><body><div a=\"1\"><img src=\"x\"></div></body></html>"
+      },
+      {
+        "id": "explicit-structure",
+        "input": "<html><body><p>x</body></html>",
+        "output": "<html><head></head><body><p>x</p></body></html>"
+      },
+      {
+        "id": "script-raw-text",
+        "input": "<html><body><div id=\"a\"><script>if (a < b) x()</script></div></body></html>",
+        "output": "<html><head></head><body><div id=\"a\"><script>if (a < b) x()</script></div></body></html>"
+      }
+    ],
+    "xsd": [
+      {
+        "id": "builtin-lexical-valid",
+        "schema": "<xs:schema xmlns:xs=\"http://www.w3.org/2001/XMLSchema\" targetNamespace=\"urn:t\" xmlns=\"urn:t\"><xs:element name=\"doc\"><xs:complexType><xs:sequence><xs:element name=\"n\" type=\"xs:int\"/><xs:element name=\"flag\" type=\"xs:boolean\"/></xs:sequence><xs:attribute name=\"a\" type=\"xs:string\"/><xs:anyAttribute namespace=\"##any\" processContents=\"strict\"/></xs:complexType></xs:element><xs:attribute name=\"ext\" type=\"xs:string\"/></xs:schema>",
+        "xml": "<d:doc xmlns:d=\"urn:t\" a=\"x\"><n>42</n><flag>true</flag></d:doc>",
+        "valid": true
+      },
+      {
+        "id": "builtin-lexical-invalid",
+        "schema": "<xs:schema xmlns:xs=\"http://www.w3.org/2001/XMLSchema\" targetNamespace=\"urn:t\" xmlns=\"urn:t\"><xs:element name=\"doc\"><xs:complexType><xs:sequence><xs:element name=\"n\" type=\"xs:int\"/><xs:element name=\"flag\" type=\"xs:boolean\"/></xs:sequence><xs:attribute name=\"a\" type=\"xs:string\"/><xs:anyAttribute namespace=\"##any\" processContents=\"strict\"/></xs:complexType></xs:element><xs:attribute name=\"ext\" type=\"xs:string\"/></xs:schema>",
+        "xml": "<d:doc xmlns:d=\"urn:t\" a=\"x\"><n>not-an-int</n><flag>true</flag></d:doc>",
+        "valid": false
+      },
+      {
+        "id": "strict-admission-declared",
+        "schema": "<xs:schema xmlns:xs=\"http://www.w3.org/2001/XMLSchema\" targetNamespace=\"urn:t\" xmlns=\"urn:t\"><xs:element name=\"doc\"><xs:complexType><xs:sequence><xs:element name=\"n\" type=\"xs:int\"/><xs:element name=\"flag\" type=\"xs:boolean\"/></xs:sequence><xs:attribute name=\"a\" type=\"xs:string\"/><xs:anyAttribute namespace=\"##any\" processContents=\"strict\"/></xs:complexType></xs:element><xs:attribute name=\"ext\" type=\"xs:string\"/></xs:schema>",
+        "xml": "<d:doc xmlns:d=\"urn:t\" xmlns:t=\"urn:t\" t:ext=\"y\" a=\"x\"><n>1</n><flag>false</flag></d:doc>",
+        "valid": true
+      },
+      {
+        "id": "strict-admission-undeclared",
+        "schema": "<xs:schema xmlns:xs=\"http://www.w3.org/2001/XMLSchema\" targetNamespace=\"urn:t\" xmlns=\"urn:t\"><xs:element name=\"doc\"><xs:complexType><xs:sequence><xs:element name=\"n\" type=\"xs:int\"/><xs:element name=\"flag\" type=\"xs:boolean\"/></xs:sequence><xs:attribute name=\"a\" type=\"xs:string\"/><xs:anyAttribute namespace=\"##any\" processContents=\"strict\"/></xs:complexType></xs:element><xs:attribute name=\"ext\" type=\"xs:string\"/></xs:schema>",
+        "xml": "<d:doc xmlns:d=\"urn:t\" ghost=\"z\" a=\"x\"><n>1</n><flag>false</flag></d:doc>",
+        "valid": false
+      },
+      {
+        "id": "substitution-member",
+        "schema": "<xs:schema xmlns:xs=\"http://www.w3.org/2001/XMLSchema\" targetNamespace=\"urn:s\" xmlns=\"urn:s\"><xs:element name=\"shape\" type=\"xs:string\" abstract=\"true\"/><xs:element name=\"circle\" type=\"xs:string\" substitutionGroup=\"shape\"/><xs:element name=\"canvas\"><xs:complexType><xs:sequence><xs:element ref=\"shape\" maxOccurs=\"unbounded\"/></xs:sequence></xs:complexType></xs:element></xs:schema>",
+        "xml": "<s:canvas xmlns:s=\"urn:s\"><s:circle>unit</s:circle></s:canvas>",
+        "valid": true
+      },
+      {
+        "id": "wildcard-lax-other-ns",
+        "schema": "<xs:schema xmlns:xs=\"http://www.w3.org/2001/XMLSchema\" targetNamespace=\"urn:t\" xmlns=\"urn:t\"><xs:element name=\"doc\"><xs:complexType><xs:sequence><xs:any processContents=\"lax\" namespace=\"##other\"/></xs:sequence></xs:complexType></xs:element></xs:schema>",
+        "xml": "<d:doc xmlns:d=\"urn:t\" xmlns:o=\"urn:o\"><o:kid/></d:doc>",
+        "valid": true
+      }
+    ],
+    "relaxng": [
+      {
+        "id": "note-valid",
+        "schema": "<element name=\"note\" xmlns=\"http://relaxng.org/ns/structure/1.0\"><element name=\"to\"><text/></element></element>",
+        "xml": "<note><to>x</to></note>",
+        "valid": true
+      },
+      {
+        "id": "note-unexpected-element",
+        "schema": "<element name=\"note\" xmlns=\"http://relaxng.org/ns/structure/1.0\"><element name=\"to\"><text/></element></element>",
+        "xml": "<note><to>x</to><extra/></note>",
+        "valid": false
+      },
+      {
+        "id": "note-missing-member",
+        "schema": "<element name=\"note\" xmlns=\"http://relaxng.org/ns/structure/1.0\"><element name=\"to\"><text/></element></element>",
+        "xml": "<note/>",
+        "valid": false
+      }
+    ],
+    "xslt": [
+      {
+        "id": "count-items",
+        "stylesheet": "<xsl:stylesheet xmlns:xsl=\"http://www.w3.org/1999/XSL/Transform\" version=\"1.0\"><xsl:template match=\"/\"><out><xsl:value-of select=\"count(//item)\"/></out></xsl:template></xsl:stylesheet>",
+        "xml": "<root><item/><item/></root>",
+        "output": "<?xml version=\"1.0\"?>\n<out>2</out>"
+      },
+      {
+        "id": "value-sum",
+        "stylesheet": "<xsl:stylesheet xmlns:xsl=\"http://www.w3.org/1999/XSL/Transform\" version=\"1.0\"><xsl:template match=\"/\"><summary><name><xsl:value-of select=\"//name\"/></name><total><xsl:value-of select=\"sum(//price)\"/></total></summary></xsl:template></xsl:stylesheet>",
+        "xml": "<doc><name>Ada</name><price>3</price><price>4</price></doc>",
+        "output": "<?xml version=\"1.0\"?>\n<summary><name>Ada</name><total>7</total></summary>"
+      },
+      {
+        "id": "first-last",
+        "stylesheet": "<xsl:stylesheet xmlns:xsl=\"http://www.w3.org/1999/XSL/Transform\" version=\"1.0\"><xsl:template match=\"/\"><result><xsl:value-of select=\"string(//a[1])\"/>-<xsl:value-of select=\"string(//a[last()])\"/></result></xsl:template></xsl:stylesheet>",
+        "xml": "<r><a>x</a><a>y</a><a>z</a></r>",
+        "output": "<?xml version=\"1.0\"?>\n<result>x-z</result>"
+      }
+    ],
+    "streaming_c14n": [
+      {
+        "id": "stream-attr-order",
+        "input": "<r b=\"2\" a=\"1\"/>",
+        "with_comments": false,
+        "canonical": "<r a=\"1\" b=\"2\"></r>",
+        "digest": "c26e858d13007de4510422bd23a80bd7fd6bababd661a242586896ab2fae7023"
+      },
+      {
+        "id": "stream-ns-rewrite",
+        "input": "<n:r xmlns:n=\"urn:n\" xmlns:m=\"urn:m\"><n:a m:k=\"v\"/></n:r>",
+        "with_comments": false,
+        "canonical": "<n:r xmlns:m=\"urn:m\" xmlns:n=\"urn:n\"><n:a m:k=\"v\"></n:a></n:r>",
+        "digest": "202f8ba33d850a2ece9658fa8e1daee4f8fedb738222609533bb6cefc33a551b"
+      },
+      {
+        "id": "stream-ns-hoist",
+        "input": "<r xmlns=\"urn:x\"><a xmlns=\"urn:y\"/></r>",
+        "with_comments": false,
+        "canonical": "<r xmlns=\"urn:x\"><a xmlns=\"urn:y\"></a></r>",
+        "digest": "6e5734495fd6bd34a68210a8955fe82c775c9e2bdc22edf198c0461726bc5ecf"
+      },
+      {
+        "id": "stream-ns-undeclare",
+        "input": "<r xmlns=\"urn:x\"><a xmlns=\"\"/></r>",
+        "with_comments": false,
+        "canonical": "<r xmlns=\"urn:x\"><a xmlns=\"\"></a></r>",
+        "digest": "4d1db675d248e92377fa8e857ffc5b7be8c406f99aaa5d05b1c0df709803bb13"
+      },
+      {
+        "id": "stream-text-escape",
+        "input": "<r>1 &lt; 2 &amp; 3 &gt; 4</r>",
+        "with_comments": false,
+        "canonical": "<r>1 &lt; 2 &amp; 3 &gt; 4</r>",
+        "digest": "53ba484f2c58f50ac9a37c773e4457e2f0894c382a4d249a6525dd2ca837e5b1"
+      },
+      {
+        "id": "stream-cdata-to-text",
+        "input": "<r><![CDATA[<raw> & data]]></r>",
+        "with_comments": false,
+        "canonical": "<r>&lt;raw&gt; &amp; data</r>",
+        "digest": "9fad45c7a7b8cd8b3b8df81c526726b3b17962b5f7197766d7c3173f6e0d52bb"
+      },
+      {
+        "id": "stream-comment-drop",
+        "input": "<r><!--c--><a/></r>",
+        "with_comments": false,
+        "canonical": "<r><a></a></r>",
+        "digest": "5b21927aeb9385d7f268b52b9053243dbbd1f512744fca4205d91f48a72b5d72"
+      },
+      {
+        "id": "stream-comment-keep",
+        "input": "<r><!--c--><a/></r>",
+        "with_comments": true,
+        "canonical": "<r><!--c--><a></a></r>",
+        "digest": "21e68625f5bfcbdced7a2d54a7324bda8d6a708698cbae2478d0cd7f2fb1b229"
+      },
+      {
+        "id": "stream-comment-multiline",
+        "input": "<r><!--hello\nworld--><a/></r>",
+        "with_comments": true,
+        "canonical": "<r><!--hello\nworld--><a></a></r>",
+        "digest": "99f0111c0456a63f15ea7423469bebd08a6ab408941f4eb9f18e6d7f9be6119a"
+      },
+      {
+        "id": "stream-comment-pi-order",
+        "input": "<r><!--a--><?pi x?><!--b--><c/></r>",
+        "with_comments": true,
+        "canonical": "<r><!--a--><?pi x?><!--b--><c></c></r>",
+        "digest": "bd5d87a0418dfa901fa82f72d0a48fca9fa2599aaad3d2c5b9eb02785421badb"
+      },
+      {
+        "id": "stream-pi-keep",
+        "input": "<r><?pi data?><a/></r>",
+        "with_comments": false,
+        "canonical": "<r><?pi data?><a></a></r>",
+        "digest": "4f0b31035e3fed54d2b26a50dbf69a2efd087e6595c5529110ca7d9c24a18d0b"
+      },
+      {
+        "id": "stream-pi-empty",
+        "input": "<r><?pi?><a/></r>",
+        "with_comments": false,
+        "canonical": "<r><?pi?><a></a></r>",
+        "digest": "299b9a7f192e57c6c4e6f5ec4995ed356625a1c806ed3f81b079d1b6b776af0d"
+      },
+      {
+        "id": "stream-empty-elements",
+        "input": "<r><a/><b></b></r>",
+        "with_comments": false,
+        "canonical": "<r><a></a><b></b></r>",
+        "digest": "eacfbc7b1629d31d5d115eb7e1a0c9a50d8a6abd02d74ada81331477ff7485cd"
+      },
+      {
+        "id": "stream-whitespace-preserved",
+        "input": "<r>  x  <a/>  y  </r>",
+        "with_comments": false,
+        "canonical": "<r>  x  <a></a>  y  </r>",
+        "digest": "4a20c9a1ce329fe453b095685ef1731c00f531f81d67fde0974eed2ae794e80e"
+      },
+      {
+        "id": "stream-attr-quote-norm",
+        "input": "<r a='single \"double\"'/>",
+        "with_comments": false,
+        "canonical": "<r a=\"single &quot;double&quot;\"></r>",
+        "digest": "27611bb337b68ecc404d62e4727850b9daf85300700a037dda251524a41f7af1"
+      },
+      {
+        "id": "stream-attr-charref",
+        "input": "<r a=\"x&#10;y&#9;z\"/>",
+        "with_comments": false,
+        "canonical": "<r a=\"x&#xA;y&#x9;z\"></r>",
+        "digest": "b7c914316a928a5c8761b99736b7b642b2ba3e8d422a0ba1c9b92a85452b8da0"
+      },
+      {
+        "id": "stream-attr-amp-lt",
+        "input": "<r a=\"a &amp; b &lt; c\"/>",
+        "with_comments": false,
+        "canonical": "<r a=\"a &amp; b &lt; c\"></r>",
+        "digest": "5cc5a11f19772da6f7c21de221d2144a46b1ddcef34aa65529732f2bb32d1b4c"
+      },
+      {
+        "id": "stream-utf8-high",
+        "input": "<r>café — naïve</r>",
+        "with_comments": false,
+        "canonical": "<r>café — naïve</r>",
+        "digest": "6f84a79d24a27ea5e1b5adf91d47e35708cb2dd3c50e0fc0a06b531544c831c7"
+      },
+      {
+        "id": "stream-nested-ns-default",
+        "input": "<r xmlns=\"urn:a\"><c:b xmlns:c=\"urn:c\"><d xmlns=\"urn:d\"/></c:b></r>",
+        "with_comments": false,
+        "canonical": "<r xmlns=\"urn:a\"><c:b xmlns:c=\"urn:c\"><d xmlns=\"urn:d\"></d></c:b></r>",
+        "digest": "7d049de9d95bca62ad2cc0b64d7154f6360c17907b6426a15db5dec0bf2bd5b1"
+      },
+      {
+        "id": "stream-mixed-attrs-ns",
+        "input": "<r xmlns:p=\"urn:p\" p:a=\"1\" b=\"2\" xmlns:q=\"urn:q\" q:c=\"3\"/>",
+        "with_comments": false,
+        "canonical": "<r xmlns:p=\"urn:p\" xmlns:q=\"urn:q\" b=\"2\" p:a=\"1\" q:c=\"3\"></r>",
+        "digest": "4769aeef32c49138b6d3a92972d1006c8803ee59d398623ada32c624b4188721"
+      },
+      {
+        "id": "stream-entity-predefined",
+        "input": "<r>&amp;&lt;&gt;&quot;&apos;</r>",
+        "with_comments": false,
+        "canonical": "<r>&amp;&lt;&gt;\"'</r>",
+        "digest": "b1e56887850d4c57f15eb2cf431b89eec8aa27ce4b472371de0353b742a8a086"
+      },
+      {
+        "id": "stream-namespace-default-attr",
+        "input": "<r xmlns=\"urn:x\" a=\"1\"><a/></r>",
+        "with_comments": false,
+        "canonical": "<r xmlns=\"urn:x\" a=\"1\"><a></a></r>",
+        "digest": "e5e36399535cee18eebaf26a4900c7ec9bb426a728c092668507695a2eeb61b2"
+      },
+      {
+        "id": "stream-xml-declaration",
+        "input": "<?xml version=\"1.0\"?><r/>",
+        "with_comments": false,
+        "canonical": "<r></r>",
+        "digest": "20d13f6a6d17add4bb57119c483c110df7677045f874667a018ab2702e2f6247"
+      },
+      {
+        "id": "stream-doc-comment-keep",
+        "input": "<!-- lead --><r/><!-- trail -->",
+        "with_comments": true,
+        "canonical": "<!-- lead -->\n<r></r>\n<!-- trail -->",
+        "digest": "2df23211ee4e428779df374d802a9f3253976231d5df9f2df3c31d9623a5d365"
+      },
+      {
+        "id": "stream-doc-comment-drop",
+        "input": "<!-- lead --><r/><!-- trail -->",
+        "with_comments": false,
+        "canonical": "<r></r>",
+        "digest": "20d13f6a6d17add4bb57119c483c110df7677045f874667a018ab2702e2f6247"
+      }
+    ],
+    "schematron": [
+      {
+        "id": "duplicate-id-assert",
+        "schema": "<schema xmlns=\"http://purl.oclc.org/dsdl/schematron\" title=\"Items\" id=\"items\"><ns prefix=\"ex\" uri=\"urn:ex\"/><pattern id=\"ids\"><rule context=\"item\"><let name=\"id\" value=\"@id\"/><assert id=\"id-unique\" role=\"error\" test=\"count(//*[@id = $id]) = 1\">duplicate id <value-of select=\"$id\"/></assert></rule></pattern></schema>",
+        "xml": "<root>\n  <item id=\"a\"/>\n  <item id=\"a\"/>\n</root>",
+        "findings": [
+          {
+            "kind": "assert",
+            "pattern_id": "ids",
+            "rule_context": "item",
+            "assertion_id": "id-unique",
+            "role": "error",
+            "test": "count(//*[@id = $id]) = 1",
+            "message": "duplicate id a",
+            "path": "/root[1]/item[1]",
+            "line": 2,
+            "column": 3
+          },
+          {
+            "kind": "assert",
+            "pattern_id": "ids",
+            "rule_context": "item",
+            "assertion_id": "id-unique",
+            "role": "error",
+            "test": "count(//*[@id = $id]) = 1",
+            "message": "duplicate id a",
+            "path": "/root[1]/item[2]",
+            "line": 3,
+            "column": 3
+          }
+        ]
+      },
+      {
+        "id": "assert-and-report",
+        "schema": "<schema xmlns=\"http://purl.oclc.org/dsdl/schematron\"><pattern id=\"ids\"><rule context=\"item\"><assert id=\"has-id\" role=\"error\" test=\"@id\">item needs an id</assert><report id=\"short-id\" role=\"warning\" test=\"@id and string-length(@id) &lt; 3\">short id <value-of select=\"@id\"/></report></rule></pattern></schema>",
+        "xml": "<root>\n  <item/>\n  <item id=\"a\"/>\n</root>",
+        "findings": [
+          {
+            "kind": "assert",
+            "pattern_id": "ids",
+            "rule_context": "item",
+            "assertion_id": "has-id",
+            "role": "error",
+            "test": "@id",
+            "message": "item needs an id",
+            "path": "/root[1]/item[1]",
+            "line": 2,
+            "column": 3
+          },
+          {
+            "kind": "report",
+            "pattern_id": "ids",
+            "rule_context": "item",
+            "assertion_id": "short-id",
+            "role": "warning",
+            "test": "@id and string-length(@id) < 3",
+            "message": "short id a",
+            "path": "/root[1]/item[2]",
+            "line": 3,
+            "column": 3
+          }
+        ]
+      },
+      {
+        "id": "phase-default",
+        "schema": "<schema xmlns=\"http://purl.oclc.org/dsdl/schematron\" defaultPhase=\"items\"><phase id=\"items\"><active pattern=\"items\"/></phase><phase id=\"root-only\"><active pattern=\"root\"/></phase><pattern id=\"items\"><rule context=\"item\"><assert id=\"has-id\" test=\"@id\">item needs an id</assert></rule></pattern><pattern id=\"root\"><rule context=\"root\"><assert id=\"has-item\" test=\"item\">root needs an item</assert></rule></pattern></schema>",
+        "xml": "<root/>",
+        "findings": []
+      },
+      {
+        "id": "phase-explicit",
+        "schema": "<schema xmlns=\"http://purl.oclc.org/dsdl/schematron\" defaultPhase=\"items\"><phase id=\"items\"><active pattern=\"items\"/></phase><phase id=\"root-only\"><active pattern=\"root\"/></phase><pattern id=\"items\"><rule context=\"item\"><assert id=\"has-id\" test=\"@id\">item needs an id</assert></rule></pattern><pattern id=\"root\"><rule context=\"root\"><assert id=\"has-item\" test=\"item\">root needs an item</assert></rule></pattern></schema>",
+        "phase": "root-only",
+        "xml": "<root/>",
+        "findings": [
+          {
+            "kind": "assert",
+            "pattern_id": "root",
+            "rule_context": "root",
+            "assertion_id": "has-item",
+            "role": null,
+            "test": "item",
+            "message": "root needs an item",
+            "path": "/root[1]",
+            "line": 1,
+            "column": 1
+          }
+        ]
       }
     ]
   }
