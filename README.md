@@ -96,6 +96,34 @@ rsa_key = moxml.Key.from_pem(open("key.pem").read())  # RSA-SHA256 is the defaul
   `strict_admission_findings` (the strict wildcard re-check),
   `translate_regex_js` (XSD-regex → JS-dialect translation).
 
+### Parse policy (untrusted-document profile)
+
+`parse(xml, *, allow_doctype=False, max_entity_expansion=None, max_depth=None)`
+(and `Document.parse`, and every XML-accepting entry point) applies the
+untrusted-document profile: DOCTYPE rejected, entity expansion capped at
+1,048,576 bytes (`1 << 20`) and nesting at 256 levels by default.
+Failures carry stable typed `ValueError` subclasses (the same names as
+moxml-ruby):
+
+| reason code | exception |
+|---|---|
+| `doctype_forbidden` | `DoctypeForbiddenError` |
+| `external_entity` | `ExternalEntityError` |
+| `entity_limit` | `EntityLimitError` |
+| `depth_limit` | `DepthLimitError` |
+| `invalid_encoding` | `InvalidEncodingError` |
+| `undefined_entity` | `UndefinedEntityError` |
+| `unbound_prefix` | `UnboundPrefixError` |
+| `duplicate_attribute` | `DuplicateAttributeError` |
+| `namespace_violation` | `NamespaceViolationError` (the reserved `xml` prefix/namespace binding and namespace-declaration violations) |
+
+Every class subclasses `ValueError`, so `except ValueError` keeps
+catching every model failure; ordinary invalid-name errors from the
+builder stay plain `ValueError`. `tests/test_attack_corpus.py` drives
+every row of the vendored attack corpus (`tests/data/attack-corpus.json`,
+mirrored from `moxml/moxml-testsuite`) through the policy options and
+asserts the required decision and reason code.
+
 ### XPath 1.0 and CSS
 
 - `xpath(xml_or_doc, expression, *, namespaces=None, variables=None, ...)`

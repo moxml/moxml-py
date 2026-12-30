@@ -43,9 +43,65 @@ create_exception!(
     "A moxml model error. Parse failures carry 1-based `line`/`column` and the byte `offset` of the problem; other errors leave them None."
 );
 
-fn doc_err(e: DocError) -> PyErr {
-    MoxmlError::new_err(e.to_string())
+/// The typed exception for a model error that carries one of the stable
+/// untrusted-document reason classes (the same names moxml-ruby raises);
+/// `None` for ordinary model errors, which stay `MoxmlError`. Every
+/// typed class subclasses `MoxmlError` (hence `ValueError`), so
+/// `except MoxmlError` and `except ValueError` keep catching every model
+/// failure.
+fn typed_err(e: &DocError) -> Option<PyErr> {
+    let message = e.to_string();
+    match e {
+        DocError::DoctypeForbidden => Some(DoctypeForbiddenError::new_err(message)),
+        DocError::ExternalEntity => Some(ExternalEntityError::new_err(message)),
+        DocError::EntityLimit => Some(EntityLimitError::new_err(message)),
+        DocError::DepthLimit => Some(DepthLimitError::new_err(message)),
+        DocError::Encoding => Some(InvalidEncodingError::new_err(message)),
+        DocError::UndefinedEntity(_) => Some(UndefinedEntityError::new_err(message)),
+        DocError::UnboundPrefix(_) => Some(UnboundPrefixError::new_err(message)),
+        DocError::DuplicateAttribute(_) => Some(DuplicateAttributeError::new_err(message)),
+        DocError::InvalidName(name) if is_namespace_violation(name) => {
+            Some(NamespaceViolationError::new_err(message))
+        }
+        DocError::Malformed {
+            message: detail, ..
+        } if is_namespace_violation(detail) => Some(NamespaceViolationError::new_err(message)),
+        _ => None,
+    }
 }
+
+fn doc_err(e: DocError) -> PyErr {
+    typed_err(&e).unwrap_or_else(|| MoxmlError::new_err(e.to_string()))
+}
+
+/// Whether an invalid-name payload or malformed-input message is a
+/// namespace-binding violation: the reserved `xml` prefix/namespace and
+/// the other `xmlns` declaration rules the XML reader rejects (the
+/// corpus's `namespace_violation` reason). Ordinary invalid names from
+/// the builder stay plain `MoxmlError`.
+fn is_namespace_violation(message: &str) -> bool {
+    const VIOLATIONS: [&str; 4] = [
+        "the xml prefix and namespace are reserved",
+        "a reserved namespace cannot be the default namespace",
+        "invalid namespace declaration",
+        "the xmlns namespace cannot be declared",
+    ];
+    VIOLATIONS
+        .iter()
+        .any(|violation| message.contains(violation))
+        || message == "xmlns"
+        || message.starts_with("xmlns:")
+}
+
+create_exception!(moxml, DoctypeForbiddenError, MoxmlError);
+create_exception!(moxml, ExternalEntityError, MoxmlError);
+create_exception!(moxml, EntityLimitError, MoxmlError);
+create_exception!(moxml, DepthLimitError, MoxmlError);
+create_exception!(moxml, InvalidEncodingError, MoxmlError);
+create_exception!(moxml, UndefinedEntityError, MoxmlError);
+create_exception!(moxml, UnboundPrefixError, MoxmlError);
+create_exception!(moxml, DuplicateAttributeError, MoxmlError);
+create_exception!(moxml, NamespaceViolationError, MoxmlError);
 
 fn sig_err(e: SignatureError) -> PyErr {
     MoxmlError::new_err(e.to_string())
@@ -70,11 +126,12 @@ fn line_column(source: &[u8], offset: usize) -> (usize, usize) {
     (line, column)
 }
 
-/// A parse failure as `MoxmlError` with 1-based `line`/`column` and the
-/// byte `offset` attached when the model error carries a positional
-/// offset into `source` (all three are None otherwise).
+/// A parse failure as a typed `MoxmlError` (or the reason-class
+/// subclass) with 1-based `line`/`column` and the byte `offset` attached
+/// when the model error carries a positional offset into `source` (all
+/// three are None otherwise).
 fn parse_err(py: Python<'_>, e: DocError, source: &[u8]) -> PyErr {
-    let err = MoxmlError::new_err(e.to_string());
+    let err = typed_err(&e).unwrap_or_else(|| MoxmlError::new_err(e.to_string()));
     let offset = match &e {
         DocError::Malformed { at, .. } => Some(*at),
         _ => None,
@@ -2227,6 +2284,31 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<Reader>()?;
     m.add_class::<IterParse>()?;
     m.add_class::<Key>()?;
+    let py = m.py();
+    m.add(
+        "DoctypeForbiddenError",
+        py.get_type::<DoctypeForbiddenError>(),
+    )?;
+    m.add("ExternalEntityError", py.get_type::<ExternalEntityError>())?;
+    m.add("EntityLimitError", py.get_type::<EntityLimitError>())?;
+    m.add("DepthLimitError", py.get_type::<DepthLimitError>())?;
+    m.add(
+        "InvalidEncodingError",
+        py.get_type::<InvalidEncodingError>(),
+    )?;
+    m.add(
+        "UndefinedEntityError",
+        py.get_type::<UndefinedEntityError>(),
+    )?;
+    m.add("UnboundPrefixError", py.get_type::<UnboundPrefixError>())?;
+    m.add(
+        "DuplicateAttributeError",
+        py.get_type::<DuplicateAttributeError>(),
+    )?;
+    m.add(
+        "NamespaceViolationError",
+        py.get_type::<NamespaceViolationError>(),
+    )?;
     m.add_function(wrap_pyfunction!(parse, m)?)?;
     m.add_function(wrap_pyfunction!(canonicalize_xml, m)?)?;
     m.add_function(wrap_pyfunction!(canonical_digest_xml, m)?)?;
