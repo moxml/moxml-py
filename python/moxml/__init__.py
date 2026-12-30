@@ -9,9 +9,10 @@ PyO3: one committed answer to every semantic question — document
 order, namespaces, serialization shapes, canonical XML and canonical
 digest (DOM and streaming), XPath and CSS selection, XSD (single and
 schema sets) and RELAX NG validation, ISO Schematron, XSLT, HTML, SAX
-and pull streaming, XML Signature, the XSD builtin lexical table,
-wildcard admission, the entity registry and the runtime capability
-report — shared with the Ruby, Rust and TypeScript runtimes.
+and pull streaming, XML Signature, the YAML/JSON/TOML serializer faces
+(yeptris and teptris), the XSD builtin lexical table, wildcard
+admission, the entity registry and the runtime capability report —
+shared with the Ruby, Rust and TypeScript runtimes.
 """
 
 from ._native import (
@@ -47,9 +48,16 @@ from ._native import (
     lexical_names,
     parse,
     parse_html,
+    parse_json,
+    parse_toml,
+    parse_yaml,
+    parse_yaml_all,
     relaxng_validate,
     sax_events,
     schematron_validate,
+    serialize_json,
+    serialize_toml,
+    serialize_yaml,
     sign_xml,
     strict_admission_findings,
     to_html,
@@ -95,9 +103,16 @@ __all__ = [
     "lexical_names",
     "parse",
     "parse_html",
+    "parse_json",
+    "parse_toml",
+    "parse_yaml",
+    "parse_yaml_all",
     "relaxng_validate",
     "sax_events",
     "schematron_validate",
+    "serialize_json",
+    "serialize_toml",
+    "serialize_yaml",
     "sign_xml",
     "strict_admission_findings",
     "to_html",
