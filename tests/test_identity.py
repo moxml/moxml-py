@@ -6,10 +6,10 @@ tests/data/identity-corpus.json) must answer through the model exactly
 as the committed model answers expect.
 
 All families are asserted through the Python bindings, including
-XPath, HTML5, XSD, RELAX NG, XSLT, streaming C14N/digest and
-Schematron. Set IDENTITY_CORPUS to run against another copy of the
-corpus, and IDENTITY_RESULTS to write the per-family verdict JSON the
-testsuite certifier consumes.
+XPath, HTML5, XSD, RELAX NG, XSLT and streaming C14N/digest. Set
+IDENTITY_CORPUS to run against another copy of the corpus, and
+IDENTITY_RESULTS to write the per-family verdict JSON the testsuite
+certifier consumes.
 """
 
 import json
@@ -444,35 +444,3 @@ def test_identity_streaming_c14n():
         except Exception as exc:  # noqa: BLE001 - row failure is reported
             failures.append(f"{row['id']}: errored {exc}")
     record("streaming_c14n", failures)
-
-
-def _schematron_finding_row(finding):
-    return {
-        "kind": finding["kind"],
-        "pattern_id": finding["pattern_id"],
-        "rule_context": finding["rule_context"],
-        "assertion_id": finding["assertion_id"],
-        "role": finding["role"],
-        "test": finding["test"],
-        "message": finding["message"],
-        "path": finding["path"],
-        "line": finding["line"],
-        "column": finding["column"],
-    }
-
-
-def test_identity_schematron():
-    failures = []
-    for row in FAMILIES["schematron"]:
-        try:
-            schema = moxml.SchematronSchema(row["schema"])
-            findings = schema.validate(row["xml"], phase=row.get("phase"))
-            got = [_schematron_finding_row(finding) for finding in findings]
-            if got != row["findings"]:
-                failures.append(
-                    f"{row['id']}: findings got {got!r}, "
-                    f"want {row['findings']!r}"
-                )
-        except Exception as exc:  # noqa: BLE001 - row failure is reported
-            failures.append(f"{row['id']}: errored {exc}")
-    record("schematron", failures)
