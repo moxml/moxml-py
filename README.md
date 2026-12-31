@@ -262,6 +262,33 @@ asserts the required decision and reason code.
   nesting is capped (`max_depth`, default 256) and pipeline-owned
   buffering is bounded (`max_buffer_bytes`, default 1 MiB).
 
+### Recover-mode diagnostics and unified documents
+
+`moxml.parse(..., recover=True)` (or `moxml.parse_recover(xml)`) parses
+malformed XML in recover mode and keeps diagnostics on the document;
+`Document.parse_diagnostics()` returns a list of dicts with `kind`,
+`message`, `offset`, `line` and `column` (empty for strict parses).
+
+```python
+doc = moxml.parse_recover("<a>\n  <b>\n</a>")
+for diagnostic in doc.parse_diagnostics():
+    print(diagnostic["kind"], diagnostic["message"], diagnostic["offset"])
+```
+
+`moxml.UnifiedDocument` is the five-format (XML, HTML, JSON, YAML, TOML)
+unified model over the same value tree: `parse(format, input)`,
+`parse_auto(input)`, `project(target)`, `serialize()`, `to_xml/html/
+json/yaml/toml()`, `to_value()`, `pointer()`, `jsonpath()`, `xpath()`,
+`query()`, `canonicalize()`, `canonical_digest()`, `diff()` and
+`as_document()` (for XML/HTML).
+
+```python
+doc = moxml.UnifiedDocument.parse("json", '{"root":{"item":["a","b"]}}')
+print(doc.pointer("/root/item/1"))      # b
+print(doc.project("xml").to_xml())
+print(doc.diff(moxml.UnifiedDocument.parse("json", '{"root":{"item":["a","c"]}}')))
+```
+
 ### Format faces: YAML, JSON and TOML
 
 The engine-family serializer faces (moxml-rs `yaml`, `json` and `toml`
@@ -422,7 +449,8 @@ Python tier serves (`builtin_lexical`, `schema_wildcards`,
 (snapshot of `moxml/moxml-rs` `tests/data/moxml-conformance.json` at
 v0.1.10) — 0 divergences; missing rows are failures. The SOTA 2.0/3.0
 faces (XPath, CSS, XSD files/sets, RELAX NG, Schematron, XSLT, streaming
-C14N/digest, HTML, SAX, Reader, iterparse, XML Signature, the runtime
+C14N/digest, HTML, SAX, Reader, iterparse, XML Signature, recover-mode
+diagnostics, the unified five-format document model, the runtime
 capability report) are covered by behavioral tests in the same suite.
 The YAML/JSON/TOML format faces (parse/serialize round trips,
 multi-document YAML streams, TOML datetime/table/array shapes, the

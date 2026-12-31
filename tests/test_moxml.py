@@ -1399,6 +1399,8 @@ def test_format_faces_are_exported_and_reported():
         "serialize_json",
         "parse_toml",
         "serialize_toml",
+        "parse_recover",
+        "UnifiedDocument",
     ):
         assert name in moxml.__all__
         assert callable(getattr(moxml, name))
@@ -1460,10 +1462,48 @@ def test_capabilities_report():
         "parse_error_positions",
         "untrusted_profile",
         "data_plane_rows",
+        "recover_diagnostics",
+        "unified",
         "yaml",
         "json",
         "toml",
     ):
         assert report[face] is True, face
-    for face in ("xpath2", "recover_diagnostics", "unified"):
+    for face in ("xpath2",):
         assert report[face] is False, face
+
+
+# -- Recover diagnostics and unified model ------------------------------
+
+
+def test_parse_recover_exposes_diagnostics():
+    doc = moxml.parse_recover("<a>\n  <b>\n</a>")
+    assert isinstance(doc, moxml.Document)
+    diagnostics = doc.parse_diagnostics()
+    assert isinstance(diagnostics, list)
+    assert diagnostics, "recover parse should report at least one diagnostic"
+    for item in diagnostics:
+        assert {"kind", "message", "offset", "line", "column"} <= set(item)
+        assert isinstance(item["message"], str)
+        assert isinstance(item["offset"], int)
+    assert moxml.parse("<r/>").parse_diagnostics() == []
+
+
+def test_unified_document_model():
+    doc = moxml.UnifiedDocument.parse("json", '{"root":{"item":["a","b"]}}')
+    assert doc.format == "json"
+    assert doc.pointer("/root/item/1") == "b"
+    assert doc.jsonpath("$.root.item[*]") == ["a", "b"]
+    assert doc.query("$.root.item[0]") == ["a"]
+    xml = doc.project("xml")
+    assert xml.format == "xml"
+    assert "<" in xml.to_xml()
+    assert len(xml.canonical_digest()) == 64
+    assert xml.canonical_digest() == xml.canonical_digest()
+    assert xml.as_document().to_xml().startswith("<")
+    assert doc.project("yaml").format == "yaml"
+    assert moxml.UnifiedDocument.parse_auto("<r a=\"1\">x</r>").format == "xml"
+    other = moxml.UnifiedDocument.parse("json", '{"root":{"item":["a","c"]}}')
+    changes = doc.diff(other)
+    assert any(change["kind"] == "changed" for change in changes)
+    assert all({"path", "kind", "old", "new"} <= set(change) for change in changes)

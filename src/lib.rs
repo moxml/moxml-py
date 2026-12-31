@@ -27,8 +27,8 @@ use moxml::c14n::{
 };
 use moxml::document::{
     Attribute, Child, ContentRow, Document as RsDocument, ElementRow, Error as DocError,
-    HtmlParseMode, HtmlParseOptions, HtmlSerializeOptions, NodeId, ParserPolicy, QName,
-    SerializeOptions,
+    HtmlParseMode, HtmlParseOptions, HtmlSerializeOptions, NodeId, ParseConfig as RsParseConfig,
+    ParserPolicy, QName, SerializeOptions,
 };
 use moxml::entity_registry::EntityRegistry as RsEntityRegistry;
 use moxml::json as fmt_json;
@@ -44,6 +44,11 @@ use moxml::schematron::{
 use moxml::signature::{self, Key as RsKey, SignOptions, SignatureError, VerificationResult};
 use moxml::strict_admission;
 use moxml::toml as fmt_toml;
+use moxml::unified::{
+    self as rs_unified, Change as RsUnifiedChange, ChangeKind as RsUnifiedChangeKind,
+    Format as RsUnifiedFormat, QueryResult as RsUnifiedQueryResult,
+    UnifiedDocument as RsUnifiedDocument, UnifiedValue as RsUnifiedValue,
+};
 use moxml::wildcard::{Exclusion, Namespace, Wildcard as RsWildcard};
 use moxml::xpath::{self, XPathNodeKind, XPathValue, XPathVariable};
 use moxml::xslt::{self, Stylesheet as RsStylesheet};
@@ -462,20 +467,44 @@ pub struct Document {
 #[pymethods]
 impl Document {
     /// Parses XML under the safe default policy (DOCTYPE rejected).
+    /// With `recover=true`, malformed input recovers and records
+    /// diagnostics returned by `parse_diagnostics()`.
     #[staticmethod]
-    #[pyo3(signature = (xml, *, allow_doctype=false, max_entity_expansion=None, max_depth=None))]
+    #[pyo3(signature = (xml, *, allow_doctype=false, max_entity_expansion=None, max_depth=None, recover=false))]
     fn parse(
         py: Python<'_>,
         xml: &Bound<'_, PyAny>,
         allow_doctype: bool,
         max_entity_expansion: Option<usize>,
         max_depth: Option<usize>,
+        recover: bool,
     ) -> PyResult<Document> {
         let bytes = xml_bytes(xml)?;
         let policy = policy(allow_doctype, max_entity_expansion, max_depth);
-        RsDocument::parse_with(&bytes, &policy)
-            .map(|inner| Document { inner })
-            .map_err(|e| parse_err(py, e, &bytes))
+        let inner = if recover {
+            let mut config = RsParseConfig::from_policy(&policy);
+            config.strict = false;
+            RsDocument::parse_with_config(&bytes, &config).map_err(|e| parse_err(py, e, &bytes))?
+        } else {
+            RsDocument::parse_with(&bytes, &policy).map_err(|e| parse_err(py, e, &bytes))?
+        };
+        Ok(Document { inner })
+    }
+
+    /// Recover-mode parse diagnostics (empty for a strict parse). Each
+    /// entry is a dict with kind, message, offset, line and column.
+    fn parse_diagnostics<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyList>> {
+        let list = PyList::empty(py);
+        for diagnostic in self.inner.parse_diagnostics() {
+            let dict = PyDict::new(py);
+            dict.set_item("kind", &diagnostic.kind)?;
+            dict.set_item("message", &diagnostic.message)?;
+            dict.set_item("offset", diagnostic.at)?;
+            dict.set_item("line", diagnostic.line)?;
+            dict.set_item("column", diagnostic.column)?;
+            list.append(dict)?;
+        }
+        Ok(list)
     }
 
     /// A new document whose root is an empty element.
@@ -981,16 +1010,46 @@ impl Document {
 }
 
 /// Parses XML under the safe default policy (DOCTYPE rejected).
+/// With `recover=true`, malformed input recovers with diagnostics.
 #[pyfunction]
-#[pyo3(signature = (xml, *, allow_doctype=false, max_entity_expansion=None, max_depth=None))]
+#[pyo3(signature = (xml, *, allow_doctype=false, max_entity_expansion=None, max_depth=None, recover=false))]
 fn parse(
     py: Python<'_>,
     xml: &Bound<'_, PyAny>,
     allow_doctype: bool,
     max_entity_expansion: Option<usize>,
     max_depth: Option<usize>,
+    recover: bool,
 ) -> PyResult<Document> {
-    Document::parse(py, xml, allow_doctype, max_entity_expansion, max_depth)
+    Document::parse(
+        py,
+        xml,
+        allow_doctype,
+        max_entity_expansion,
+        max_depth,
+        recover,
+    )
+}
+
+/// Parses XML in recover mode and returns the recovered document with
+/// diagnostics (`Document.parse_diagnostics()`).
+#[pyfunction]
+#[pyo3(signature = (xml, *, allow_doctype=false, max_entity_expansion=None, max_depth=None))]
+fn parse_recover(
+    py: Python<'_>,
+    xml: &Bound<'_, PyAny>,
+    allow_doctype: bool,
+    max_entity_expansion: Option<usize>,
+    max_depth: Option<usize>,
+) -> PyResult<Document> {
+    Document::parse(
+        py,
+        xml,
+        allow_doctype,
+        max_entity_expansion,
+        max_depth,
+        true,
+    )
 }
 
 /// Canonicalizes XML (inclusive C14N; comments drop unless asked) in
@@ -3517,6 +3576,248 @@ fn serialize_toml(py: Python<'_>, value: &Bound<'_, PyAny>) -> PyResult<String> 
 
 /// The runtime capability report: the faces this binding serves, under
 /// the model's capability names (the same key set on every runtime).
+
+fn unified_err(error: rs_unified::Error) -> PyErr {
+    MoxmlError::new_err(error.to_string())
+}
+
+fn unified_format(name: &str) -> PyResult<RsUnifiedFormat> {
+    RsUnifiedFormat::parse(name).ok_or_else(|| {
+        PyValueError::new_err(format!(
+            "unknown unified format {name:?}; expected xml, html, json, yaml or toml"
+        ))
+    })
+}
+
+fn unified_input_str(input: &Bound<'_, PyAny>) -> PyResult<String> {
+    if let Ok(text) = input.cast::<PyString>() {
+        return Ok(text.to_str()?.to_string());
+    }
+    if let Ok(bytes) = input.cast::<PyBytes>() {
+        return String::from_utf8(bytes.as_bytes().to_vec())
+            .map_err(|_| PyValueError::new_err("unified input bytes must be valid UTF-8"));
+    }
+    Err(PyTypeError::new_err("input must be str or bytes"))
+}
+
+fn unified_value_to_py(py: Python<'_>, value: &RsUnifiedValue) -> PyResult<Py<PyAny>> {
+    Ok(match value {
+        RsUnifiedValue::Null => py.None(),
+        RsUnifiedValue::Bool(b) => (*b).into_py_any(py)?,
+        RsUnifiedValue::Integer(i) => (*i).into_py_any(py)?,
+        RsUnifiedValue::Unsigned(u) => (*u).into_py_any(py)?,
+        RsUnifiedValue::Float(f) => (*f).into_py_any(py)?,
+        RsUnifiedValue::String(text) => text.as_str().into_py_any(py)?,
+        RsUnifiedValue::Array(items) => {
+            let list = PyList::empty(py);
+            for item in items {
+                list.append(unified_value_to_py(py, item)?)?;
+            }
+            list.into_any().unbind()
+        }
+        RsUnifiedValue::Object(entries) => {
+            let dict = PyDict::new(py);
+            for (key, item) in entries {
+                dict.set_item(key, unified_value_to_py(py, item)?)?;
+            }
+            dict.into_any().unbind()
+        }
+    })
+}
+
+fn unified_query_to_py(py: Python<'_>, result: RsUnifiedQueryResult) -> PyResult<Py<PyAny>> {
+    match result {
+        RsUnifiedQueryResult::XPath(value) => Ok(xpath_result_to_py(py, value)?.into_any()),
+        RsUnifiedQueryResult::Pointer(value) => match value {
+            Some(value) => unified_value_to_py(py, &value),
+            None => Ok(py.None()),
+        },
+        RsUnifiedQueryResult::JsonPath(values) => {
+            let list = PyList::empty(py);
+            for value in &values {
+                list.append(unified_value_to_py(py, value)?)?;
+            }
+            Ok(list.into_any().unbind())
+        }
+    }
+}
+
+/// A document in any of the five moxml formats (XML, HTML, JSON, YAML,
+/// TOML) over the unified value model. Projections, queries, canonical
+/// forms, digests and structured diffs work across formats.
+#[pyclass(name = "UnifiedDocument")]
+pub struct UnifiedDocument {
+    inner: RsUnifiedDocument,
+}
+
+#[pymethods]
+impl UnifiedDocument {
+    /// Parses input of an explicit unified format ("xml", "html", "json",
+    /// "yaml" or "toml").
+    #[staticmethod]
+    fn parse(format: &str, input: &Bound<'_, PyAny>) -> PyResult<UnifiedDocument> {
+        let fmt = unified_format(format)?;
+        let inner = if let Ok(text) = input.cast::<PyString>() {
+            RsUnifiedDocument::parse(fmt, text.to_str()?).map_err(unified_err)?
+        } else if let Ok(bytes) = input.cast::<PyBytes>() {
+            RsUnifiedDocument::parse_bytes(fmt, bytes.as_bytes()).map_err(unified_err)?
+        } else {
+            return Err(PyTypeError::new_err("input must be str or bytes"));
+        };
+        Ok(UnifiedDocument { inner })
+    }
+
+    /// Detects the format and parses the input.
+    #[staticmethod]
+    fn parse_auto(input: &Bound<'_, PyAny>) -> PyResult<UnifiedDocument> {
+        let text = unified_input_str(input)?;
+        let inner = RsUnifiedDocument::parse_auto(&text).map_err(unified_err)?;
+        Ok(UnifiedDocument { inner })
+    }
+
+    /// The document's format name.
+    #[getter]
+    fn format(&self) -> &'static str {
+        self.inner.format().as_str()
+    }
+
+    /// Serializes in the document's own format.
+    fn serialize(&self) -> PyResult<String> {
+        self.inner.serialize().map_err(unified_err)
+    }
+
+    fn to_xml(&self) -> PyResult<String> {
+        self.inner.to_xml().map_err(unified_err)
+    }
+
+    fn to_html(&self) -> PyResult<String> {
+        self.inner.to_html().map_err(unified_err)
+    }
+
+    fn to_json(&self) -> PyResult<String> {
+        self.inner.to_json().map_err(unified_err)
+    }
+
+    fn to_yaml(&self) -> PyResult<String> {
+        self.inner.to_yaml().map_err(unified_err)
+    }
+
+    fn to_toml(&self) -> PyResult<String> {
+        self.inner.to_toml().map_err(unified_err)
+    }
+
+    /// Projects the document into another unified format.
+    fn project(&self, target: &str) -> PyResult<UnifiedDocument> {
+        let fmt = unified_format(target)?;
+        let inner = self.inner.project(fmt).map_err(unified_err)?;
+        Ok(UnifiedDocument { inner })
+    }
+
+    /// The document as a Python value (None/bool/int/float/str/list/dict).
+    fn to_value(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        let value = self.inner.to_value().map_err(unified_err)?;
+        unified_value_to_py(py, &value)
+    }
+
+    /// Returns the XML/HTML arena document when this is an XML/HTML
+    /// document.
+    fn as_document(&self) -> PyResult<Document> {
+        self.inner
+            .as_document()
+            .cloned()
+            .map(|inner| Document { inner })
+            .ok_or_else(|| {
+                PyValueError::new_err(format!(
+                    "document is {} not XML/HTML",
+                    self.inner.format().as_str()
+                ))
+            })
+    }
+
+    /// RFC 6901 JSON Pointer query over the unified value tree.
+    fn pointer(&self, py: Python<'_>, pointer: &str) -> PyResult<Py<PyAny>> {
+        let value = self.inner.pointer(pointer).map_err(unified_err)?;
+        match value {
+            Some(value) => unified_value_to_py(py, &value),
+            None => Ok(py.None()),
+        }
+    }
+
+    /// Documented JSONPath subset query over the unified value tree.
+    fn jsonpath(&self, py: Python<'_>, expression: &str) -> PyResult<Py<PyAny>> {
+        let values = self.inner.jsonpath(expression).map_err(unified_err)?;
+        let list = PyList::empty(py);
+        for value in &values {
+            list.append(unified_value_to_py(py, value)?)?;
+        }
+        Ok(list.into_any().unbind())
+    }
+
+    /// XPath over XML/HTML documents (returns XPathResult).
+    #[pyo3(signature = (expression, *, namespaces=None))]
+    fn xpath(
+        &self,
+        py: Python<'_>,
+        expression: &str,
+        namespaces: Option<&Bound<'_, PyDict>>,
+    ) -> PyResult<Py<XPathResult>> {
+        let map = namespaces_map(namespaces)?;
+        let value = self.inner.xpath(expression, &map).map_err(unified_err)?;
+        xpath_result_to_py(py, value)
+    }
+
+    /// Unified query dispatch ($... JSONPath; XPath for XML/HTML; JSON
+    /// Pointer otherwise).
+    fn query(&self, py: Python<'_>, expression: &str) -> PyResult<Py<PyAny>> {
+        let result = self.inner.query(expression).map_err(unified_err)?;
+        unified_query_to_py(py, result)
+    }
+
+    /// Canonical form in the document's format.
+    fn canonicalize(&self) -> PyResult<String> {
+        self.inner.canonicalize().map_err(unified_err)
+    }
+
+    /// Lowercase SHA-256 digest of the canonical form.
+    fn canonical_digest(&self) -> PyResult<String> {
+        self.inner.canonical_digest().map_err(unified_err)
+    }
+
+    /// Structured diff against another unified document: list of
+    /// {path, kind: "added"|"removed"|"changed", old, new} dicts.
+    fn diff(&self, py: Python<'_>, other: &UnifiedDocument) -> PyResult<Py<PyAny>> {
+        let changes: Vec<RsUnifiedChange> = self.inner.diff(&other.inner).map_err(unified_err)?;
+        let list = PyList::empty(py);
+        for change in changes {
+            let dict = PyDict::new(py);
+            dict.set_item("path", &change.path)?;
+            let kind = match change.kind {
+                RsUnifiedChangeKind::Added => "added",
+                RsUnifiedChangeKind::Removed => "removed",
+                RsUnifiedChangeKind::Changed => "changed",
+            };
+            dict.set_item("kind", kind)?;
+            match &change.old {
+                Some(value) => dict.set_item("old", unified_value_to_py(py, value)?)?,
+                None => dict.set_item("old", py.None())?,
+            }
+            match &change.new {
+                Some(value) => dict.set_item("new", unified_value_to_py(py, value)?)?,
+                None => dict.set_item("new", py.None())?,
+            }
+            list.append(dict)?;
+        }
+        Ok(list.into_any().unbind())
+    }
+
+    fn __repr__(&self) -> String {
+        format!(
+            "<moxml.UnifiedDocument format={}>",
+            self.inner.format().as_str()
+        )
+    }
+}
+
 #[pyfunction]
 fn capabilities<'py>(py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
     let report = PyDict::new(py);
@@ -3538,10 +3839,10 @@ fn capabilities<'py>(py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
         ("signature", true),
         ("source_spans", true),
         ("parse_error_positions", true),
-        ("recover_diagnostics", false),
+        ("recover_diagnostics", true),
         ("untrusted_profile", true),
         ("data_plane_rows", true),
-        ("unified", false),
+        ("unified", true),
         ("yaml", true),
         ("json", true),
         ("toml", true),
@@ -3566,6 +3867,7 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     moxml_error.setattr("offset", py.None())?;
     m.add("MoxmlError", moxml_error)?;
     m.add_class::<Document>()?;
+    m.add_class::<UnifiedDocument>()?;
     m.add_class::<Node>()?;
     m.add_class::<Wildcard>()?;
     m.add_class::<EntityRegistry>()?;
@@ -3605,6 +3907,7 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
         py.get_type::<NamespaceViolationError>(),
     )?;
     m.add_function(wrap_pyfunction!(parse, m)?)?;
+    m.add_function(wrap_pyfunction!(parse_recover, m)?)?;
     m.add_function(wrap_pyfunction!(canonicalize_xml, m)?)?;
     m.add_function(wrap_pyfunction!(canonical_digest_xml, m)?)?;
     m.add_function(wrap_pyfunction!(valid_lexical, m)?)?;
