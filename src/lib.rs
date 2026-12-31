@@ -759,6 +759,7 @@ impl Document {
             &bytes,
             &HtmlParseOptions {
                 mode: html_mode(mode)?,
+                ..HtmlParseOptions::default()
             },
         )
         .map(|inner| Document { inner })
