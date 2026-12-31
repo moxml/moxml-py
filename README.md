@@ -428,6 +428,10 @@ The YAML/JSON/TOML format faces (parse/serialize round trips,
 multi-document YAML streams, TOML datetime/table/array shapes, the
 error taxonomy, capability keys, unsupported-value conversion errors)
 are covered by behavioral tests there too.
+XML Signature's OR13 classical vector baseline (16/24 on moxml-rs 0.1.23;
+24/24 once fixed RSA-PSS SHA-2/SHA-3 URIs land) and unsupported encryption
+faces are recorded in [docs/signature.md](docs/signature.md).
+
 `tests/test_identity.py` runs the cross-runtime identity corpus
 (moxml/moxml-testsuite `tests/identity-corpus.json`), including the
 `yaml`, `json` and `toml` data-format families (parse values,
