@@ -3138,11 +3138,11 @@ fn py_xslt_transform(
     })
 }
 
-/// The detailed XSLT capability report for this runtime.
-///
-/// `transform`, `params`, `extension_functions`, `result_streaming` and
-/// `record_window_streaming` are served natively; `schema_aware` is
-/// `False` (the engine has no schema-aware XSLT API).
+/// The detailed XSLT capability report for this runtime, delegated to
+/// `moxml::xslt::capabilities()`. As of moxml-rs 0.1.30 all six faces
+/// report `true`, including `schema_aware` (XSLT 3.0 schema-aware
+/// compile/apply); this binding wraps the transform, extension-function
+/// and record-streaming faces.
 #[pyfunction]
 #[pyo3(name = "xslt_capabilities")]
 fn py_xslt_capabilities(py: Python<'_>) -> PyResult<Bound<'_, PyDict>> {

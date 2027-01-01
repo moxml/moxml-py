@@ -28,7 +28,7 @@ def test_capabilities_are_the_moxml_rs_report():
     assert report["yaml"] is True
     assert report["json"] is True
     assert report["toml"] is True
-    assert report["xpath2"] is False
+    assert report["xpath2"] is True
 
 
 def test_engines_registry_report():
