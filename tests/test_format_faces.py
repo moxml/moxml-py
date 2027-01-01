@@ -10,6 +10,7 @@ algorithms; nothing format-specific is reimplemented in Python.
 """
 
 import datetime
+import os
 
 import pytest
 
@@ -30,23 +31,79 @@ def test_capabilities_are_the_moxml_rs_report():
     assert report["xpath2"] is False
 
 
-def test_engines_introspection_reports_versions_and_formats():
+def test_engines_registry_report():
     report = moxml.engines()
-    assert set(report) == {"leptris", "yeptris", "teptris"}
-    assert report["leptris"]["formats"] == ["xml", "html"]
-    assert report["yeptris"]["formats"] == ["yaml", "json", "cbor"]
-    assert report["teptris"]["formats"] == ["toml"]
-    # yeptris and teptris expose their own version strings; leptris-rs
-    # has no public Rust accessor (recorded, not guessed)
-    assert report["yeptris"]["version"]
-    assert report["teptris"]["version"]
-    assert report["leptris"]["version"] is None
+    assert report["schema"] == "moxml.engine-report/1"
+    assert report["spi_version"] == 1
+    engines = {entry["manifest"]["name"]: entry for entry in report["engines"]}
+    assert {"leptris", "yeptris", "teptris", "reference"} <= set(engines)
+    assert engines["leptris"]["manifest"]["implementation"] == "c"
+    assert engines["reference"]["manifest"]["implementation"] == "rust"
+    for entry in report["engines"]:
+        if entry["available"]:
+            assert entry["runtime"]["engine_version"]
+            assert entry["abi"] == {"status": "ok"}
+    formats = {row["format"]: row for row in report["formats"]}
+    assert formats["xml"]["selected"] == "reference"
+    assert formats["html"]["selected"] == "leptris"
+    assert formats["json"]["selected"] == "yeptris"
+    assert formats["yaml"]["selected"] == "yeptris"
+    assert formats["toml"]["selected"] == "teptris"
+    assert formats["cbor"]["selected"] == "yeptris"
+    assert formats["json-schema"]["selected"] == "yeptris"
+    # blocked formats: no selection, a blocker naming the engine issue
+    assert formats["rdf"]["selected"] is None
+    assert "leptris/reptirs#1" in formats["rdf"]["blocked"]
+    assert formats["jsonld"]["selected"] is None
+    assert "leptris/reptirs#1" in formats["jsonld"]["blocked"]
+    assert formats["shacl"]["selected"] is None
+    assert "leptris/reptirs#3" in formats["shacl"]["blocked"]
+    assert formats["package"]["selected"] is None
+    assert "leptris/leptris#2689" in formats["package"]["blocked"]
+
+
+def test_select_engine_and_env_override():
+    selection = moxml.select_engine("xml")
+    assert selection["format"] == "xml"
+    assert selection["engine"] == "reference"
+    assert selection["implementation"] == "rust"
+    assert selection["reason"] == {"kind": "priority"}
+    os.environ["MOXML_ENGINE_XML"] = "leptris"
+    try:
+        overridden = moxml.select_engine("xml")
+        assert overridden["engine"] == "leptris"
+        assert overridden["implementation"] == "c"
+        assert overridden["reason"] == {
+            "kind": "env_override",
+            "variable": "MOXML_ENGINE_XML",
+            "value": "leptris",
+        }
+        report = moxml.engines()
+        formats = {row["format"]: row for row in report["formats"]}
+        assert formats["xml"]["selected"] == "leptris"
+        assert formats["xml"]["override_variable"] == "MOXML_ENGINE_XML"
+        assert formats["xml"]["override_value"] == "leptris"
+    finally:
+        del os.environ["MOXML_ENGINE_XML"]
+    os.environ["MOXML_ENGINE_XML"] = "bogus"
+    try:
+        with pytest.raises(moxml.MoxmlError, match="names no engine"):
+            moxml.select_engine("xml")
+        report = moxml.engines()
+        formats = {row["format"]: row for row in report["formats"]}
+        assert formats["xml"]["error"]
+    finally:
+        del os.environ["MOXML_ENGINE_XML"]
+    with pytest.raises(moxml.MoxmlError):
+        moxml.select_engine("no-such-format")
 
 
 def test_format_faces_records_served_and_blocked():
     faces = moxml.format_faces()
     for name in (
         "json",
+        "json_duplicate_key_rejection",
+        "jsonl",
         "yaml",
         "yaml_document_model",
         "yaml_events",
@@ -54,22 +111,19 @@ def test_format_faces_records_served_and_blocked():
         "toml_document_model",
         "toml_schema",
         "cbor",
+        "cbor_canonical_encode",
         "jsonschema",
         "schema_introspection",
+        "dtd",
+        "engine_selection_registry",
     ):
         assert faces[name]["served"] is True, name
-    assert faces["cbor_canonical_encode"] == {
-        "served": False,
-        "blocker": "moxml/moxml-rs#108",
-        "note": faces["cbor_canonical_encode"]["note"],
-    }
     for name, blocker in (
-        ("json_duplicate_key_rejection", "moxml/moxml-rs#107"),
-        ("jsonl", "moxml/moxml-rs#107"),
-        ("jsonld", "moxml/moxml-rs#108"),
-        ("rdf", "moxml/moxml-rs#108"),
-        ("package", "moxml/moxml-rs#109"),
-        ("engine_selection_registry", "moxml/moxml-rs#106"),
+        ("jsonld", "leptris/reptirs#2"),
+        ("rdf", "leptris/reptirs#1"),
+        ("package", "leptris/leptris#2689"),
+        ("shacl", "leptris/reptirs#3"),
+        ("shex", "leptris/reptirs#3"),
     ):
         assert faces[name]["served"] is False, name
         assert faces[name]["blocker"] == blocker, name
@@ -104,14 +158,15 @@ def test_cbor_encodes_known_items_and_round_trips():
     assert moxml.parse_cbor(moxml.serialize_cbor(value)) == value
 
 
-def test_cbor_encode_map_order_is_engine_order_until_canonical_lands():
-    # yeptris::cbor::encode passes opts 0 (no YEPTRIS_CBOR_CANONICAL):
-    # RFC 8949 section 4.2.1 map ordering is the moxml/moxml-rs#108
-    # blocker recorded in format_faces(); the encoding is a valid item
-    # that round-trips, and the key order follows insertion order.
+def test_cbor_encode_is_canonical_by_default():
+    # moxml::cbor::encode_with(EncodeOptions::canonical(true)): RFC 8949
+    # section 4.2.1 map keys sorted bytewise on their encoded forms.
     encoded = moxml.serialize_cbor({"b": 2, "a": 1})
-    assert encoded == bytes([0xA2, 0x61, 0x62, 0x02, 0x61, 0x61, 0x01])
+    assert encoded == bytes([0xA2, 0x61, 0x61, 0x01, 0x61, 0x62, 0x02])
     assert moxml.parse_cbor(encoded) == {"b": 2, "a": 1}
+    # canonical=False keeps insertion order
+    insertion = moxml.serialize_cbor({"b": 2, "a": 1}, canonical=False)
+    assert insertion == bytes([0xA2, 0x61, 0x62, 0x02, 0x61, 0x61, 0x01])
 
 
 def test_cbor_errors_carry_the_byte_offset():
@@ -541,9 +596,9 @@ def test_toml_schema_compiles_and_validates():
     violations = schema.validate('port = "x"\n')
     assert violations == [
         {
-            "path": "port",
-            "schema_path": "#/properties.port",
-            "message": "expected a matching type, found string",
+            "path": "/port",
+            "schema_path": "/type",
+            "message": "expected integer, got string",
         }
     ]
     assert schema.is_valid('port = "x"\n') is False
