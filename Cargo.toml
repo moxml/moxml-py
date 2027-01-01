@@ -18,7 +18,10 @@ crate-type = ["cdylib"]
 # per language. The wasm-bindings feature is off — this is a native
 # extension, not a wasm target; the strict wildcard admission face
 # needs quick-xml, which moxml-rs now gates behind strict-admission.
-moxml = { version = "0.1.27", default-features = false, features = ["strict-admission"] }
+# Temporary pin to the moxml-rs feature commit (moxml/moxml-rs#112)
+# until the crate release carrying the XSLT extension-function and
+# streaming API is published.
+moxml = { git = "https://github.com/moxml/moxml-rs", rev = "537eb17836d65135fdc0fe8c33d667446b1a3ef2", default-features = false, features = ["strict-admission"] }
 pyo3 = { version = "0.30", features = ["extension-module", "abi3-py310"] }
 
 [profile.release]

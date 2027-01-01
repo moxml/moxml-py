@@ -7,6 +7,7 @@ moxml/moxml-rs tests/data/moxml-conformance.json at v0.1.10.
 """
 
 import datetime
+import io
 import json
 import math
 from pathlib import Path
@@ -349,6 +350,34 @@ def test_xpath_result_scalar_iteration_errors():
         len(result)
     with pytest.raises(TypeError):
         iter(result)
+
+
+def test_xpath_extension_functions():
+    doc = moxml.parse("<root><item>hello</item></root>")
+    functions = {
+        "shout": moxml.ExtensionFunction(
+            "shout", lambda args: args[0].upper(), arity=1
+        ),
+        "pair": lambda args: f"{args[0]}:{args[1]}",
+    }
+    result = doc.xpath("shout(//item)", functions=functions)
+    assert result.kind == "string"
+    assert result.string == "HELLO"
+    from_xml = moxml.xpath(
+        "<root><item>hello</item></root>",
+        "pair(shout(//item), 'world')",
+        functions=functions,
+    )
+    assert from_xml.string == "HELLO:world"
+    assert (
+        doc.xpath_from(doc.root(), "shout(//item)", functions=functions).string
+        == "HELLO"
+    )
+    # Registrations are per-evaluation.
+    with pytest.raises(ValueError, match="shout"):
+        doc.xpath("shout(//item)")
+    with pytest.raises(ValueError, match="expects exactly 1 argument, got 2"):
+        doc.xpath("shout(//item, 'x')", functions=functions)
 
 
 def test_css_selectors():
@@ -1044,6 +1073,219 @@ def test_xslt_from_file(tmp_path):
     path.write_text(NOTE_XSLT, encoding="utf-8")
     sheet = moxml.Stylesheet.from_file(str(path))
     assert "<out count=\"0\">default</out>" in sheet.apply_to_string("<root/>")
+
+
+EXT_XSLT = """<xsl:stylesheet xmlns:xsl="http://www.w3.org/1999/XSL/Transform" version="1.0">
+  <xsl:param name="label" select="'default'"/>
+  <xsl:template match="/"><out label="{$label}">
+    <v><xsl:value-of select="shout(//item)"/></v>
+    <p><xsl:value-of select="pair(//item, 'world')"/></p>
+    <c><xsl:if test="flag(//item, 'hello')">yes</xsl:if></c>
+  </out></xsl:template>
+</xsl:stylesheet>"""
+
+
+def _ext_functions():
+    return {
+        "shout": lambda args: args[0].upper(),
+        "pair": lambda args: f"{args[0]}:{args[1]}",
+        "flag": lambda args: "1" if args[0] == args[1] else "",
+    }
+
+
+def test_xslt_extension_functions():
+    sheet = moxml.Stylesheet(EXT_XSLT)
+    doc = moxml.parse("<root><item>hello</item></root>")
+    out = sheet.apply_to_string(
+        doc, params={"label": "run"}, functions=_ext_functions()
+    )
+    assert 'label="run"' in out
+    assert "<v>HELLO</v>" in out
+    assert "<p>hello:world</p>" in out
+    assert "<c>yes</c>" in out
+
+    result = sheet.apply_to(doc, functions=_ext_functions())
+    assert result.name(result.root()) == "out"
+
+    one_call = moxml.xslt_transform(
+        doc, EXT_XSLT, params={"label": "one"}, functions=_ext_functions()
+    )
+    assert 'label="one"' in one_call
+    assert "<v>HELLO</v>" in one_call
+
+    # Registrations do not leak into the next transform.
+    with pytest.raises(ValueError, match="shout"):
+        sheet.apply_to_string(doc)
+    with pytest.raises(ValueError, match="shout"):
+        moxml.xslt_transform(doc, EXT_XSLT)
+
+
+def test_xslt_extension_function_declarations_and_validation():
+    fn = moxml.ExtensionFunction("shout", lambda args: args[0].upper(), arity=1)
+    assert fn.name == "shout"
+    assert fn.arity == 1
+    assert "shout" in repr(fn)
+    pair = moxml.ExtensionFunction(
+        "pair", lambda args: ":".join(args), arity=(1, 2)
+    )
+    assert pair.arity == (1, 2)
+    assert moxml.ExtensionFunction("any", lambda args: "").arity is None
+
+    sheet = moxml.Stylesheet(EXT_XSLT)
+    out = sheet.apply_to_string(
+        "<root><item>hi</item></root>",
+        functions={
+            "shout": fn,
+            "pair": pair,
+            "flag": lambda args: "1" if args[0] == args[1] else "",
+        },
+    )
+    assert "<v>HI</v>" in out
+
+    with pytest.raises(ValueError):
+        moxml.ExtensionFunction("bad name", lambda args: "")
+    with pytest.raises(ValueError):
+        moxml.ExtensionFunction("f", lambda args: "", arity=33)
+    with pytest.raises(ValueError):
+        moxml.ExtensionFunction("f", lambda args: "", arity=(2, 1))
+    with pytest.raises(TypeError):
+        moxml.ExtensionFunction("f", 42)
+    with pytest.raises(ValueError):
+        sheet.apply_to_string("<root/>", functions={"other": fn})
+    with pytest.raises(TypeError):
+        sheet.apply_to_string("<root/>", functions={"f": 42})
+    with pytest.raises(TypeError):
+        sheet.apply_to_string("<root/>", functions=["shout"])
+
+
+def test_xslt_extension_function_errors():
+    two_arg_sheet = moxml.Stylesheet(
+        """<xsl:stylesheet xmlns:xsl="http://www.w3.org/1999/XSL/Transform" version="1.0">
+          <xsl:template match="/"><out><xsl:value-of select="shout('a', 'b')"/></out></xsl:template>
+        </xsl:stylesheet>"""
+    )
+    arity_fn = moxml.ExtensionFunction("shout", lambda args: "".join(args), arity=1)
+    with pytest.raises(ValueError, match="expects exactly 1 argument, got 2"):
+        two_arg_sheet.apply_to_string(
+            "<root/>", functions={"shout": arity_fn}
+        )
+
+    def failing(args):
+        raise RuntimeError("callback boom")
+
+    sheet = moxml.Stylesheet(EXT_XSLT)
+    with pytest.raises(ValueError, match="callback boom"):
+        sheet.apply_to_string("<root><item>hi</item></root>", functions={"shout": failing})
+    with pytest.raises(ValueError, match="must return a str"):
+        sheet.apply_to_string(
+            "<root><item>hi</item></root>",
+            functions={"shout": lambda args: 42},
+        )
+
+
+RECORD_XSLT = """<xsl:stylesheet xmlns:xsl="http://www.w3.org/1999/XSL/Transform" version="1.0">
+  <xsl:template match="/">
+    <item><xsl:value-of select="/*/@id"/>:<xsl:value-of select="shout(/*/name)"/></item>
+  </xsl:template>
+</xsl:stylesheet>"""
+
+RECORD_XML = (
+    "<feed><record id='1'><name>a</name></record>"
+    "<record id='2'><name>b</name></record></feed>"
+)
+
+
+def test_xslt_record_streaming():
+    result = moxml.xslt_stream_records(
+        RECORD_XML,
+        RECORD_XSLT,
+        "//record",
+        separator="\n",
+        functions={"shout": lambda args: args[0].upper()},
+    )
+    assert result.records == 2
+    assert result.bytes_in == len(RECORD_XML.encode())
+    assert result.output is not None
+    assert result.bytes_written == len(result.output.encode())
+    assert result.largest_record_bytes > 0
+    assert "<item>1:A</item>" in result.output
+    assert "<item>2:B</item>" in result.output
+    assert "<?xml" not in result.output
+    assert result.output.count("<item>") == 2
+
+    with pytest.raises(ValueError, match="shout"):
+        moxml.xslt_stream_records(RECORD_XML, RECORD_XSLT, "//record")
+
+    text_sink = io.StringIO()
+    result = moxml.xslt_stream_records(
+        RECORD_XML,
+        RECORD_XSLT,
+        "//record",
+        functions={"shout": lambda args: args[0].upper()},
+        sink=text_sink,
+    )
+    assert result.output is None
+    assert "<item>1:A</item>" in text_sink.getvalue()
+
+    bytes_sink = io.BytesIO()
+    result = moxml.xslt_stream_records(
+        RECORD_XML,
+        RECORD_XSLT,
+        "//record",
+        functions={"shout": lambda args: args[0].upper()},
+        sink=bytes_sink,
+    )
+    assert result.output is None
+    assert b"<item>1:A</item>" in bytes_sink.getvalue()
+
+    with pytest.raises(ValueError, match="max_record_bytes"):
+        moxml.xslt_stream_records(
+            RECORD_XML,
+            RECORD_XSLT,
+            "//record",
+            functions={"shout": lambda args: args[0].upper()},
+            max_record_bytes=8,
+        )
+
+    with pytest.raises(TypeError):
+        moxml.xslt_stream_records(
+            RECORD_XML, RECORD_XSLT, "//record", sink=object()
+        )
+
+
+def test_xslt_record_streaming_inherits_namespaces():
+    sheet = """<xsl:stylesheet xmlns:xsl="http://www.w3.org/1999/XSL/Transform"
+        xmlns:f="urn:feed" exclude-result-prefixes="f" version="1.0">
+      <xsl:template match="/"><out><xsl:value-of select="/*/f:name"/></out></xsl:template>
+    </xsl:stylesheet>"""
+    xml = (
+        '<f:feed xmlns:f="urn:feed">'
+        "<f:record><f:name>alpha</f:name></f:record></f:feed>"
+    )
+    result = moxml.xslt_stream_records(xml, sheet, "//record")
+    assert result.records == 1
+    assert result.output is not None
+    assert ">alpha</out>" in result.output
+
+
+def test_xslt_capabilities_report():
+    caps = moxml.xslt_capabilities()
+    assert caps == {
+        "transform": True,
+        "params": True,
+        "extension_functions": True,
+        "result_streaming": True,
+        "record_window_streaming": True,
+        "schema_aware": False,
+    }
+    for name in (
+        "ExtensionFunction",
+        "RecordStreamResult",
+        "xslt_capabilities",
+        "xslt_stream_records",
+    ):
+        assert name in moxml.__all__
+        assert hasattr(moxml, name)
 
 
 # -- Streaming C14N / digest ------------------------------------------

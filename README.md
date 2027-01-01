@@ -131,12 +131,14 @@ asserts the required decision and reason code.
 
 ### XPath 1.0 and CSS
 
-- `xpath(xml_or_doc, expression, *, namespaces=None, variables=None, ...)`
-  and `Document.xpath(expression, *, namespaces=None, variables=None)` —
+- `xpath(xml_or_doc, expression, *, namespaces=None, variables=None, functions=None, ...)`
+  and `Document.xpath(expression, *, namespaces=None, variables=None, functions=None)` —
   evaluate against the document node; `Document.xpath_from(node, ...)`
   scopes to a context node; `Document.xpath_elements(expression, ...)`
   returns element `Node` handles; `Document.at_xpath(expression, ...)`
-  returns the first element `Node` or `None`.
+  returns the first element `Node` or `None`. `functions` registers
+  custom extension functions for that one evaluation (the same mapping
+  and `ExtensionFunction` contract as XSLT; see below).
 - `XPathResult` mirrors the moxml-rs `XPathValue` model: `kind` is
   `"nodeset"`, `"boolean"`, `"number"` or `"string"`; `value` is the
   native Python value (`list[XPathNode]`, `bool`, `float`, `str`);
@@ -239,14 +241,42 @@ asserts the required decision and reason code.
 ### XSLT
 
 - `Stylesheet(source)` / `Stylesheet.from_file(path)` — compiles an XSLT
-  stylesheet. `apply_to_string(xml_or_doc, *, params=None, ...)` returns
-  the engine-serialized output (fragments and text output preserved);
-  `apply_to(xml_or_doc, *, params=None, ...)` parses the output into a
-  `Document` (non-XML output raises `ValueError`). `params` are top-level
-  stylesheet string parameters.
-- `xslt_transform(xml_or_doc, stylesheet, *, params=None, ...)` — the
-  one-call form (`stylesheet` is a source string or a compiled
-  `Stylesheet`); returns the serialized output string.
+  stylesheet. `apply_to_string(xml_or_doc, *, params=None, functions=None,
+  ...)` returns the engine-serialized output (fragments and text output
+  preserved); `apply_to(xml_or_doc, *, params=None, functions=None, ...)`
+  parses the output into a `Document` (non-XML output raises
+  `ValueError`). `params` are top-level stylesheet string parameters.
+- `xslt_transform(xml_or_doc, stylesheet, *, params=None, functions=None,
+  ...)` — the one-call form (`stylesheet` is a source string or a
+  compiled `Stylesheet`); returns the serialized output string.
+- **Extension functions**: `functions` is a mapping of function name to
+  callable `(args: list[str]) -> str`, or to an explicit
+  `ExtensionFunction(name, callback, *, arity=None)` declaration
+  (`arity`: an int for an exact count, a `(min, max)` tuple, or `None`
+  for any 0-32). Functions are registered for that one transform only
+  and never leak into another transform or document. Arguments arrive as
+  strings (XPath node-sets flatten to their string value). Arity
+  mismatches, Python exceptions and non-`str` returns surface as
+  `MoxmlError` (a `ValueError`); names must be an XML NCName or
+  `prefix:local` QName and may not shadow a standard XPath 1.0
+  function.
+- **Record-window streaming**:
+  `xslt_stream_records(source, stylesheet, record, *, params=None,
+  functions=None, sink=None, prolog=None, epilog=None, separator=None,
+  max_record_bytes=None, omit_xml_declaration=True, chunk_size=None)`
+  splits `source` (`str`, `bytes` or a file-like object with `read`)
+  at elements matching the streaming selector `record` (for example
+  `"//record"`), transforms each record fragment in bounded memory and
+  returns a `RecordStreamResult` (`records`, `bytes_written`,
+  `largest_record_bytes`, `bytes_in`, `peak_buffered_bytes`, and
+  `output` — the serialized string when no `sink` is given, `None` when
+  written to a file-like `sink` with `write`). Records must be
+  independently transformable (no whole-document lookahead).
+- **Capabilities**: `xslt_capabilities()` reports `transform`,
+  `params`, `extension_functions`, `result_streaming`,
+  `record_window_streaming` (all served) and `schema_aware` (`False`:
+  the engine exposes no schema-aware XSLT API; schema-aware transforms
+  are not simulated).
 
 ### Streaming C14N and digest
 
@@ -417,7 +447,7 @@ Cross-runtime feature matrix (moxml#922):
 | Recover diagnostics | `ParseDiagnostic` | gap | `parse_diagnostics` | gap |
 | Untrusted-document profile | `ParserPolicy` | `parse(..., allow_doctype, max_entity_expansion, max_depth)` | `ParsePolicy` (#896) | `parse(xml, options)` (#64/#68) |
 | XML Signature | `signature::*` (#72) | `sign_xml` / `verify_signature` / `Key` | `Moxml::Signature` | gap |
-| XSLT | `xslt::Stylesheet` | `Stylesheet` / `xslt_transform` | `Context#xslt` | gap |
+| XSLT | `xslt::Stylesheet` + `ExtensionFunctions` + `RecordStreamer` | `Stylesheet` / `xslt_transform` / `ExtensionFunction` / `xslt_stream_records` | `Context#xslt` | API surface only (`XsltUnsupportedError`; wasm layer has no XSLT export) |
 | Runtime capability report | `moxml::capabilities()` | `moxml.capabilities()` | `Adapter.capabilities` (#493) | `capabilities()` |
 | Data plane rows | `Document::element_rows` | `Document.element_rows()` | row contract / `lazy_bulk_rows` | `Document.elementRows()` |
 

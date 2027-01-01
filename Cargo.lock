@@ -568,8 +568,7 @@ dependencies = [
 [[package]]
 name = "moxml"
 version = "0.1.27"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a9ac833be37b85f34e236473d71a23dddb61a090044f91b001114dcec6b823d1"
+source = "git+https://github.com/moxml/moxml-rs?rev=537eb17836d65135fdc0fe8c33d667446b1a3ef2#537eb17836d65135fdc0fe8c33d667446b1a3ef2"
 dependencies = [
  "base64",
  "dsa",

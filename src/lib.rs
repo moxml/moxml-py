@@ -31,8 +31,12 @@ use moxml::document::{
     ParserPolicy, QName, SerializeOptions,
 };
 use moxml::entity_registry::EntityRegistry as RsEntityRegistry;
+use moxml::extension::{
+    Arity as RsArity, ExtensionError, ExtensionFunction as RsExtensionFunction,
+    ExtensionFunctions as RsExtensionFunctions,
+};
 use moxml::json as fmt_json;
-use moxml::pipeline::{Pipeline, PipelineError};
+use moxml::pipeline::{Pipeline, PipelineError, Selector as RsSelector};
 use moxml::reader::{self, IterparseMode, Reader as RsReader};
 use moxml::relaxng;
 use moxml::sax::{self, SaxEvent};
@@ -51,7 +55,11 @@ use moxml::unified::{
 };
 use moxml::wildcard::{Exclusion, Namespace, Wildcard as RsWildcard};
 use moxml::xpath::{self, XPathNodeKind, XPathValue, XPathVariable};
-use moxml::xslt::{self, Stylesheet as RsStylesheet};
+use moxml::xslt::{
+    self, RecordStreamError as RsRecordStreamError, RecordStreamResult as RsRecordStreamResult,
+    RecordStreamer as RsRecordStreamer, Stylesheet as RsStylesheet,
+    TransformOptions as RsTransformOptions,
+};
 use moxml::yaml as fmt_yaml;
 use moxml::yeptris;
 use moxml::{css, lexical, xsd, xsd_regex};
@@ -818,21 +826,32 @@ impl Document {
 
     /// Evaluates an XPath 1.0 expression against the document node.
     /// `namespaces` binds prefixes (`{"p": "uri"}`); `variables` binds
-    /// XPath variables (bool, str, number). Raises ValueError on a
+    /// XPath variables (bool, str, number); `functions` is a mapping of
+    /// custom extension function name to callable or `ExtensionFunction`
+    /// (registered for this evaluation only). Raises ValueError on a
     /// malformed expression.
-    #[pyo3(signature = (expression, *, namespaces=None, variables=None))]
+    #[pyo3(signature = (expression, *, namespaces=None, variables=None, functions=None))]
     fn xpath<'py>(
         &self,
         py: Python<'py>,
         expression: &str,
         namespaces: Option<&Bound<'_, PyDict>>,
         variables: Option<&Bound<'_, PyDict>>,
+        functions: Option<&Bound<'_, PyAny>>,
     ) -> PyResult<Py<XPathResult>> {
-        eval_xpath(py, &self.inner, None, expression, namespaces, variables)
+        eval_xpath(
+            py,
+            &self.inner,
+            None,
+            expression,
+            namespaces,
+            variables,
+            functions,
+        )
     }
 
     /// Evaluates an XPath 1.0 expression with `node` as context node.
-    #[pyo3(signature = (node, expression, *, namespaces=None, variables=None))]
+    #[pyo3(signature = (node, expression, *, namespaces=None, variables=None, functions=None))]
     fn xpath_from<'py>(
         &self,
         py: Python<'py>,
@@ -840,6 +859,7 @@ impl Document {
         expression: &str,
         namespaces: Option<&Bound<'_, PyDict>>,
         variables: Option<&Bound<'_, PyDict>>,
+        functions: Option<&Bound<'_, PyAny>>,
     ) -> PyResult<Py<XPathResult>> {
         eval_xpath(
             py,
@@ -848,6 +868,7 @@ impl Document {
             expression,
             namespaces,
             variables,
+            functions,
         )
     }
 
@@ -1538,18 +1559,20 @@ fn eval_xpath(
     expression: &str,
     namespaces: Option<&Bound<'_, PyDict>>,
     variables: Option<&Bound<'_, PyDict>>,
+    functions: Option<&Bound<'_, PyAny>>,
 ) -> PyResult<Py<XPathResult>> {
     let ns = namespaces_map(namespaces)?;
     let vars = variables_map(variables)?;
-    let value =
-        xpath::evaluate_with_variables(doc, context, expression, &ns, &vars).map_err(doc_err)?;
+    let functions = parse_extension_functions(py, functions)?;
+    let value = xpath::evaluate_with_functions(doc, context, expression, &ns, &vars, &functions)
+        .map_err(doc_err)?;
     xpath_result_to_py(py, value)
 }
 
 /// Evaluates an XPath 1.0 expression against XML (`str`/`bytes`, parsed
 /// under the safe default policy) or a `Document`.
 #[pyfunction]
-#[pyo3(name = "xpath", signature = (xml, expression, *, namespaces=None, variables=None, allow_doctype=false, max_entity_expansion=None, max_depth=None))]
+#[pyo3(name = "xpath", signature = (xml, expression, *, namespaces=None, variables=None, functions=None, allow_doctype=false, max_entity_expansion=None, max_depth=None))]
 #[allow(clippy::too_many_arguments)]
 fn py_xpath<'py>(
     py: Python<'py>,
@@ -1557,13 +1580,14 @@ fn py_xpath<'py>(
     expression: &str,
     namespaces: Option<&Bound<'py, PyDict>>,
     variables: Option<&Bound<'py, PyDict>>,
+    functions: Option<&Bound<'py, PyAny>>,
     allow_doctype: bool,
     max_entity_expansion: Option<usize>,
     max_depth: Option<usize>,
 ) -> PyResult<Py<XPathResult>> {
     let p = policy(allow_doctype, max_entity_expansion, max_depth);
     with_document(py, xml, &p, |doc| {
-        eval_xpath(py, doc, None, expression, namespaces, variables)
+        eval_xpath(py, doc, None, expression, namespaces, variables, functions)
     })
 }
 
@@ -2679,6 +2703,187 @@ fn string_map(params: Option<&Bound<'_, PyDict>>) -> PyResult<HashMap<String, St
     Ok(map)
 }
 
+fn parse_xslt_arity(arity: Option<&Bound<'_, PyAny>>) -> PyResult<RsArity> {
+    let Some(obj) = arity else {
+        return Ok(RsArity::Any);
+    };
+    if obj.is_none() {
+        return Ok(RsArity::Any);
+    }
+    let spec = if let Ok(exact) = obj.extract::<usize>() {
+        RsArity::Exact(exact)
+    } else if let Ok((min, max)) = obj.extract::<(usize, usize)>() {
+        RsArity::Range { min, max }
+    } else {
+        return Err(PyTypeError::new_err(
+            "arity must be None, an int (exact count), or a (min, max) tuple",
+        ));
+    };
+    spec.validate()
+        .map_err(|err| PyValueError::new_err(err.to_string()))?;
+    Ok(spec)
+}
+
+fn validate_extension_declaration(name: &str, arity: RsArity) -> PyResult<()> {
+    RsExtensionFunction::new(name.to_string(), |_| Ok(String::new()))
+        .with_arity(arity)
+        .validate()
+        .map_err(|err| PyValueError::new_err(err.to_string()))
+}
+
+/// A custom XPath/XSLT extension function declaration: a name, an
+/// optional arity, and a Python callable `(args: list[str]) -> str`.
+#[pyclass(name = "ExtensionFunction")]
+pub struct ExtensionFunction {
+    name: String,
+    arity: RsArity,
+    callback: Py<PyAny>,
+}
+
+impl ExtensionFunction {
+    fn to_rust(&self, py: Python<'_>) -> PyResult<RsExtensionFunction> {
+        let name = self.name.clone();
+        let callback = self.callback.clone_ref(py);
+        let error_name = name.clone();
+        let function = RsExtensionFunction::new(
+            name,
+            move |args: &[String]| -> Result<String, ExtensionError> {
+                Python::attach(|py| {
+                    let py_args = PyList::empty(py);
+                    for arg in args {
+                        py_args.append(arg.as_str()).map_err(|err| {
+                            ExtensionError::new(format!("extension function `{error_name}`: {err}"))
+                        })?;
+                    }
+                    let result = callback.call1(py, (py_args,)).map_err(|err| {
+                        ExtensionError::new(format!("extension function `{error_name}`: {err}"))
+                    })?;
+                    result.extract::<String>(py).map_err(|_| {
+                        ExtensionError::new(format!(
+                            "extension function `{error_name}` must return a str"
+                        ))
+                    })
+                })
+            },
+        )
+        .with_arity(self.arity);
+        Ok(function)
+    }
+}
+
+#[pymethods]
+impl ExtensionFunction {
+    /// Declares an extension function. `arity` is None (any 0-32),
+    /// an int (exact count), or a `(min, max)` tuple.
+    #[new]
+    #[pyo3(signature = (name, callback, *, arity=None))]
+    fn new(
+        py: Python<'_>,
+        name: String,
+        callback: Py<PyAny>,
+        arity: Option<&Bound<'_, PyAny>>,
+    ) -> PyResult<Self> {
+        let arity = parse_xslt_arity(arity)?;
+        validate_extension_declaration(&name, arity)?;
+        if !callback.bind(py).is_callable() {
+            return Err(PyTypeError::new_err("callback must be callable"));
+        }
+        Ok(ExtensionFunction {
+            name,
+            arity,
+            callback,
+        })
+    }
+
+    /// The function name as written in XPath expressions.
+    #[getter]
+    fn name(&self) -> String {
+        self.name.clone()
+    }
+
+    /// The declared arity: None (any), an int, or a `(min, max)` tuple.
+    #[getter]
+    fn arity(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        match self.arity {
+            RsArity::Any => Ok(py.None()),
+            RsArity::Exact(n) => n.into_py_any(py),
+            RsArity::Range { min, max } => (min, max).into_py_any(py),
+        }
+    }
+
+    fn __repr__(&self) -> String {
+        format!(
+            "ExtensionFunction(name={:?}, arity={})",
+            self.name,
+            self.arity.describe()
+        )
+    }
+}
+
+/// Builds the extension-function set from a Python mapping `name ->
+/// callable | ExtensionFunction`.
+fn parse_extension_functions(
+    py: Python<'_>,
+    functions: Option<&Bound<'_, PyAny>>,
+) -> PyResult<RsExtensionFunctions> {
+    let mut set = RsExtensionFunctions::new();
+    let Some(obj) = functions else {
+        return Ok(set);
+    };
+    if obj.is_none() {
+        return Ok(set);
+    }
+    let dict = obj.cast::<PyDict>().map_err(|_| {
+        PyTypeError::new_err(
+            "functions must be a mapping of function name to callable or ExtensionFunction",
+        )
+    })?;
+    for (key, value) in dict.iter() {
+        let name: String = key
+            .extract()
+            .map_err(|_| PyTypeError::new_err("function name must be a str"))?;
+        if let Ok(declared) = value.cast::<ExtensionFunction>() {
+            let borrowed = declared.borrow();
+            if borrowed.name != name {
+                return Err(PyValueError::new_err(format!(
+                    "functions mapping key `{name}` does not match ExtensionFunction name `{}`",
+                    borrowed.name
+                )));
+            }
+            let function = borrowed.to_rust(py)?;
+            drop(borrowed);
+            set.insert(function);
+        } else {
+            let callback = value.clone().unbind();
+            if !value.is_callable() {
+                return Err(PyTypeError::new_err(format!(
+                    "extension function `{name}` must be callable or an ExtensionFunction"
+                )));
+            }
+            validate_extension_declaration(&name, RsArity::Any)?;
+            let declared = ExtensionFunction {
+                name,
+                arity: RsArity::Any,
+                callback,
+            };
+            set.insert(declared.to_rust(py)?);
+        }
+    }
+    Ok(set)
+}
+
+fn xslt_options(
+    py: Python<'_>,
+    params: Option<&Bound<'_, PyDict>>,
+    functions: Option<&Bound<'_, PyAny>>,
+) -> PyResult<RsTransformOptions> {
+    let params = string_map(params)?;
+    let functions = parse_extension_functions(py, functions)?;
+    Ok(RsTransformOptions::new()
+        .with_params(&params)
+        .with_functions(&functions))
+}
+
 /// A compiled XSLT stylesheet (moxml-rs `xslt::Stylesheet`).
 #[pyclass(name = "Stylesheet", unsendable)]
 pub struct Stylesheet {
@@ -2705,22 +2910,26 @@ impl Stylesheet {
 
     /// Transforms a `Document` or XML source and returns the
     /// engine-serialized output (preserves fragments and text output).
-    /// `params` are top-level stylesheet string parameters.
-    #[pyo3(signature = (xml, *, params=None, allow_doctype=false, max_entity_expansion=None, max_depth=None))]
+    /// `params` are top-level stylesheet string parameters; `functions`
+    /// is a mapping of extension function name to callable or
+    /// `ExtensionFunction` (registered for this transform only).
+    #[pyo3(signature = (xml, *, params=None, functions=None, allow_doctype=false, max_entity_expansion=None, max_depth=None))]
+    #[allow(clippy::too_many_arguments)]
     fn apply_to_string(
         &self,
         py: Python<'_>,
         xml: &Bound<'_, PyAny>,
         params: Option<&Bound<'_, PyDict>>,
+        functions: Option<&Bound<'_, PyAny>>,
         allow_doctype: bool,
         max_entity_expansion: Option<usize>,
         max_depth: Option<usize>,
     ) -> PyResult<String> {
         let p = policy(allow_doctype, max_entity_expansion, max_depth);
-        let params = string_map(params)?;
+        let options = xslt_options(py, params, functions)?;
         with_document(py, xml, &p, |doc| {
             self.inner
-                .apply_to_string_with_params(doc, &params)
+                .apply_to_string_with_options(doc, &options)
                 .map_err(doc_err)
         })
     }
@@ -2728,21 +2937,23 @@ impl Stylesheet {
     /// Transforms a `Document` or XML source and parses the result into
     /// a `Document`. Non-XML output (output method text) raises
     /// `ValueError`; use `apply_to_string` for non-XML output.
-    #[pyo3(signature = (xml, *, params=None, allow_doctype=false, max_entity_expansion=None, max_depth=None))]
+    #[pyo3(signature = (xml, *, params=None, functions=None, allow_doctype=false, max_entity_expansion=None, max_depth=None))]
+    #[allow(clippy::too_many_arguments)]
     fn apply_to(
         &self,
         py: Python<'_>,
         xml: &Bound<'_, PyAny>,
         params: Option<&Bound<'_, PyDict>>,
+        functions: Option<&Bound<'_, PyAny>>,
         allow_doctype: bool,
         max_entity_expansion: Option<usize>,
         max_depth: Option<usize>,
     ) -> PyResult<Document> {
         let p = policy(allow_doctype, max_entity_expansion, max_depth);
-        let params = string_map(params)?;
+        let options = xslt_options(py, params, functions)?;
         with_document(py, xml, &p, |doc| {
             self.inner
-                .apply_to_with_params(doc, &params)
+                .apply_to_with_options(doc, &options)
                 .map(|inner| Document { inner })
                 .map_err(doc_err)
         })
@@ -2767,23 +2978,199 @@ fn with_stylesheet<T>(
 /// Compiles `stylesheet` (XSLT source or `Stylesheet`) and transforms
 /// XML / a Document; returns the serialized output string.
 #[pyfunction]
-#[pyo3(name = "xslt_transform", signature = (xml, stylesheet, *, params=None, allow_doctype=false, max_entity_expansion=None, max_depth=None))]
+#[pyo3(name = "xslt_transform", signature = (xml, stylesheet, *, params=None, functions=None, allow_doctype=false, max_entity_expansion=None, max_depth=None))]
+#[allow(clippy::too_many_arguments)]
 fn py_xslt_transform(
     py: Python<'_>,
     xml: &Bound<'_, PyAny>,
     stylesheet: &Bound<'_, PyAny>,
     params: Option<&Bound<'_, PyDict>>,
+    functions: Option<&Bound<'_, PyAny>>,
     allow_doctype: bool,
     max_entity_expansion: Option<usize>,
     max_depth: Option<usize>,
 ) -> PyResult<String> {
     let p = policy(allow_doctype, max_entity_expansion, max_depth);
-    let params = string_map(params)?;
+    let options = xslt_options(py, params, functions)?;
     with_stylesheet(stylesheet, |compiled| {
         with_document(py, xml, &p, |doc| {
             compiled
-                .apply_to_string_with_params(doc, &params)
+                .apply_to_string_with_options(doc, &options)
                 .map_err(doc_err)
+        })
+    })
+}
+
+/// The detailed XSLT capability report for this runtime.
+///
+/// `transform`, `params`, `extension_functions`, `result_streaming` and
+/// `record_window_streaming` are served natively; `schema_aware` is
+/// `False` (the engine has no schema-aware XSLT API).
+#[pyfunction]
+#[pyo3(name = "xslt_capabilities")]
+fn py_xslt_capabilities(py: Python<'_>) -> PyResult<Bound<'_, PyDict>> {
+    let caps = xslt::capabilities();
+    let report = PyDict::new(py);
+    report.set_item("transform", caps.transform)?;
+    report.set_item("params", caps.params)?;
+    report.set_item("extension_functions", caps.extension_functions)?;
+    report.set_item("result_streaming", caps.result_streaming)?;
+    report.set_item("record_window_streaming", caps.record_window_streaming)?;
+    report.set_item("schema_aware", caps.schema_aware)?;
+    Ok(report)
+}
+
+fn record_stream_err(error: RsRecordStreamError) -> PyErr {
+    MoxmlError::new_err(error.to_string())
+}
+
+/// Outcome of a record-window streaming XSLT transform.
+#[pyclass(name = "RecordStreamResult")]
+pub struct RecordStreamResult {
+    #[pyo3(get)]
+    records: u64,
+    #[pyo3(get)]
+    bytes_written: u64,
+    #[pyo3(get)]
+    largest_record_bytes: usize,
+    #[pyo3(get)]
+    bytes_in: u64,
+    #[pyo3(get)]
+    peak_buffered_bytes: usize,
+    /// The serialized output when no `sink` was supplied; `None` when
+    /// the output was written to `sink`.
+    #[pyo3(get)]
+    output: Option<String>,
+}
+
+impl RecordStreamResult {
+    fn from_rust(result: RsRecordStreamResult, output: Option<String>) -> Self {
+        RecordStreamResult {
+            records: result.records,
+            bytes_written: result.bytes_written,
+            largest_record_bytes: result.largest_record_bytes,
+            bytes_in: result.bytes_in,
+            peak_buffered_bytes: result.peak_buffered_bytes,
+            output,
+        }
+    }
+}
+
+/// Python file-like output sink for record-window streaming.
+struct PyWriter {
+    obj: Py<PyAny>,
+}
+
+impl std::io::Write for PyWriter {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        let result = Python::attach(|py| -> PyResult<()> {
+            let sink = self.obj.bind(py);
+            let bytes = PyBytes::new(py, buf);
+            match sink.call_method1("write", (bytes,)) {
+                Ok(_) => Ok(()),
+                Err(err) if err.is_instance_of::<PyTypeError>(py) => {
+                    let text = std::str::from_utf8(buf).map_err(|e| {
+                        PyValueError::new_err(format!("sink output is not UTF-8: {e}"))
+                    })?;
+                    sink.call_method1("write", (text,))?;
+                    Ok(())
+                }
+                Err(err) => Err(err),
+            }
+        });
+        match result {
+            Ok(()) => Ok(buf.len()),
+            Err(err) => Err(std::io::Error::other(err.to_string())),
+        }
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        let result = Python::attach(|py| -> PyResult<()> {
+            let sink = self.obj.bind(py);
+            if sink.hasattr("flush")? {
+                sink.call_method0("flush")?;
+            }
+            Ok(())
+        });
+        result.map_err(|err| std::io::Error::other(err.to_string()))
+    }
+}
+
+/// Record-window streaming XSLT: splits `source` at elements matching
+/// the streaming `record` selector (e.g. `"//record"`), transforms each
+/// record fragment in bounded memory, and either writes the output to
+/// `sink` (a file-like object with `write`) or returns it in
+/// `RecordStreamResult.output`. `source` is `str`, `bytes` or a
+/// file-like object with `read(size)`.
+#[pyfunction]
+#[pyo3(name = "xslt_stream_records", signature = (source, stylesheet, record, *, params=None, functions=None, sink=None, prolog=None, epilog=None, separator=None, max_record_bytes=None, omit_xml_declaration=true, chunk_size=None))]
+#[allow(clippy::too_many_arguments)]
+fn py_xslt_stream_records(
+    py: Python<'_>,
+    source: &Bound<'_, PyAny>,
+    stylesheet: &Bound<'_, PyAny>,
+    record: &str,
+    params: Option<&Bound<'_, PyDict>>,
+    functions: Option<&Bound<'_, PyAny>>,
+    sink: Option<&Bound<'_, PyAny>>,
+    prolog: Option<String>,
+    epilog: Option<String>,
+    separator: Option<String>,
+    max_record_bytes: Option<usize>,
+    omit_xml_declaration: bool,
+    chunk_size: Option<usize>,
+) -> PyResult<RecordStreamResult> {
+    let selector = RsSelector::parse(record).map_err(|err| MoxmlError::new_err(err.to_string()))?;
+    let params = string_map(params)?;
+    let functions = parse_extension_functions(py, functions)?;
+    let chunk = chunk_size.unwrap_or(64 * 1024);
+    with_stylesheet(stylesheet, |compiled| {
+        let mut streamer = RsRecordStreamer::new(compiled, selector)
+            .with_params(&params)
+            .with_functions(&functions)
+            .with_omit_xml_declaration(omit_xml_declaration);
+        if let Some(prolog) = prolog {
+            streamer = streamer.with_prolog(prolog);
+        }
+        if let Some(epilog) = epilog {
+            streamer = streamer.with_epilog(epilog);
+        }
+        if let Some(separator) = separator {
+            streamer = streamer.with_separator(separator);
+        }
+        if let Some(max_bytes) = max_record_bytes {
+            streamer = streamer.with_max_record_bytes(max_bytes);
+        }
+        with_stream_source(source, chunk, |reader| {
+            let use_sink = match sink {
+                Some(obj) if !obj.is_none() => {
+                    if !obj.hasattr("write")? {
+                        return Err(PyTypeError::new_err(
+                            "sink must be a file-like object with write()",
+                        ));
+                    }
+                    Some(obj)
+                }
+                _ => None,
+            };
+            if let Some(target) = use_sink {
+                let mut writer = PyWriter {
+                    obj: target.clone().unbind(),
+                };
+                let result = streamer
+                    .run(reader, &mut writer)
+                    .map_err(record_stream_err)?;
+                Ok(RecordStreamResult::from_rust(result, None))
+            } else {
+                let mut output: Vec<u8> = Vec::new();
+                let result = streamer
+                    .run(reader, &mut output)
+                    .map_err(record_stream_err)?;
+                let text = String::from_utf8(output).map_err(|err| {
+                    MoxmlError::new_err(format!("stream output is not UTF-8: {err}"))
+                })?;
+                Ok(RecordStreamResult::from_rust(result, Some(text)))
+            }
         })
     })
 }
@@ -3877,6 +4264,8 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<RelaxNgSchema>()?;
     m.add_class::<SchematronSchema>()?;
     m.add_class::<Stylesheet>()?;
+    m.add_class::<ExtensionFunction>()?;
+    m.add_class::<RecordStreamResult>()?;
     m.add_class::<Streaming>()?;
     m.add_class::<Reader>()?;
     m.add_class::<IterParse>()?;
@@ -3922,6 +4311,8 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(py_relaxng_validate, m)?)?;
     m.add_function(wrap_pyfunction!(py_schematron_validate, m)?)?;
     m.add_function(wrap_pyfunction!(py_xslt_transform, m)?)?;
+    m.add_function(wrap_pyfunction!(py_xslt_capabilities, m)?)?;
+    m.add_function(wrap_pyfunction!(py_xslt_stream_records, m)?)?;
     m.add_function(wrap_pyfunction!(capabilities, m)?)?;
     m.add_function(wrap_pyfunction!(py_sax_events, m)?)?;
     m.add_function(wrap_pyfunction!(py_iterparse, m)?)?;

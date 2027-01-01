@@ -22,6 +22,7 @@ from ._native import (
     DuplicateAttributeError,
     EntityLimitError,
     EntityRegistry,
+    ExtensionFunction,
     ExternalEntityError,
     InvalidEncodingError,
     IterParse,
@@ -30,6 +31,7 @@ from ._native import (
     NamespaceViolationError,
     Node,
     Reader,
+    RecordStreamResult,
     RelaxNgSchema,
     SchematronSchema,
     Streaming,
@@ -69,6 +71,8 @@ from ._native import (
     version,
     xpath,
     xsd_validate,
+    xslt_capabilities,
+    xslt_stream_records,
     xslt_transform,
 )
 
@@ -79,6 +83,7 @@ __all__ = [
     "DuplicateAttributeError",
     "EntityLimitError",
     "EntityRegistry",
+    "ExtensionFunction",
     "ExternalEntityError",
     "InvalidEncodingError",
     "IterParse",
@@ -87,6 +92,7 @@ __all__ = [
     "NamespaceViolationError",
     "Node",
     "Reader",
+    "RecordStreamResult",
     "RelaxNgSchema",
     "SchematronSchema",
     "Streaming",
@@ -126,6 +132,8 @@ __all__ = [
     "version",
     "xpath",
     "xsd_validate",
+    "xslt_capabilities",
+    "xslt_stream_records",
     "xslt_transform",
 ]
 
