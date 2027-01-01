@@ -277,6 +277,16 @@ asserts the required decision and reason code.
   `record_window_streaming` (all served) and `schema_aware` (`False`:
   the engine exposes no schema-aware XSLT API; schema-aware transforms
   are not simulated).
+- **Tracking (SOTA 2027)**: refs moxml/moxml-py#31 and
+  moxml/moxml-rs#111. Engine-side acceptance items still landing in
+  leptris: leptris/leptris#2693 (typed XPath values/sequences,
+  expanded-QName + arity, focus/context/params, xsl:try-catchable
+  errors, extension instructions, Xalan/EXSLT aliases, wasm/native),
+  leptris/leptris#2691 (XSLT 3.0 streaming mode, event/result sink,
+  virtual result-document output) and leptris/leptris#2692
+  (schema-aware XSLT). The Python binding wraps what exists now
+  (string-valued per-transform callbacks, record-window streaming,
+  capability report) and reports the rest unsupported.
 
 ### Streaming C14N and digest
 
