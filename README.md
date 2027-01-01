@@ -374,72 +374,129 @@ over yeptris and teptris):
   `line`/`column`. `offset` is `None` for YAML/TOML failures (those
   engines report line/column only).
 
-### Format faces: CBOR, JSON Schema, YAML document model and TOML document model
+### Format faces: strict JSON, JSON Lines, YAML/TOML document models, CBOR, JSON Schema, introspection, DTD and engine registry
 
-The moxml-py#30 additions over moxml-rs 0.1.27 (the engine re-exports
-`moxml::yeptris` and `moxml::toml`; the engines own the format
-algorithms, the binding only shapes values and errors):
+The moxml-py#30 faces over **moxml-rs 0.1.28** (`moxml::formats`
+(`moxml::json` / `moxml::yaml` / `moxml::toml`), `moxml::cbor`,
+`moxml::jsonschema`, `moxml::toml_schema`, `moxml::introspection`,
+`moxml::dtd`, `moxml::engine_registry`); the engines own the format
+algorithms, the binding only shapes values and errors.
 
-- **CBOR (RFC 8949)** — `parse_cbor(bytes)` decodes one data item into
-  Python values; `serialize_cbor(value)` encodes one JSON-shaped value
-  through `yeptris::cbor::encode`. Malformed input raises `MoxmlError`
-  with the engine's byte `offset` (CBOR is binary: no line/column).
-  The Rust wrapper requests the default encoder options, not
-  `YEPTRIS_CBOR_CANONICAL`, so RFC 8949 §4.2.1 map ordering is not
-  applied — an explicit blocker (`moxml/moxml-rs#108`), reported by
-  `format_faces()`.
-- **JSON Schema 2020-12** — `JsonSchema(schema)` accepts a JSON/YAML
-  text or a Python dict; `validate(instance)` returns every violation
-  as a dict `{"code", "keyword", "path", "schema_path", "message",
-  "line", "col", "offset"}` (`[]` = valid) and `is_valid(instance)`
-  the boolean form. `json_schema_validate(instance, schema)` is the
-  one-call convenience form. `instance` may be text or a Python value.
-- **YAML document model** — `YamlDocument.parse(text)` keeps tags,
-  anchors/aliases, scalar styles, duplicate mapping pairs and every
-  document of the stream: `.document_count`, `.root(index=0)` and
-  `.roots()` return `YamlNode` snapshots (`.kind` is `"scalar"`,
-  `"sequence"`, `"mapping"` or `"alias"`; `.value`, `.tag`, `.anchor`,
-  `.style`, `.alias_target`, `.items()`, `.entries()`).
+- **Strict JSON** — `parse_json(input, *, reject_duplicate_keys=False,
+  non_finite="reject", max_depth=None)` over `moxml::json`. The default
+  folds duplicate keys to the last value (engine semantics);
+  `reject_duplicate_keys=True` runs `moxml::json::parse_document`
+  (`DuplicateKeys::Reject`) and raises `MoxmlError` with
+  `line`/`column`/`offset`, `key`, `path` and a `duplicate` dict
+  (`key`, `path`, `first`/`second` spans `{start, end, line, column,
+  end_line, end_column}`). `non_finite="allow"` takes the JSON5 route
+  (`NaN`, `Infinity`); `max_depth` caps nesting.
+  `serialize_json(value, *, non_finite="allow")` keeps the engine's
+  `.nan`/`.inf` spelling by default; `non_finite="reject"` refuses
+  non-finite numbers with `MoxmlError` (`path` = JSON Pointer).
+- **JSON documents and raw tokens** — `JsonDocument.parse(input, *,
+  reject_duplicate_keys=True, non_finite="reject", raw_tokens=False,
+  max_depth=None)` returns `.value` and `.tokens` (each
+  `{"kind": "string"|"number", "raw", "path", "key", "span"}`, the raw
+  lexeme with its source span and JSON Pointer).
+- **JSON Lines** — `parse_json_lines(input, *, reject_duplicate_keys=True,
+  non_finite="reject", raw_tokens=False, blank_lines="skip"|"reject",
+  max_line_bytes=None, max_documents=None, max_depth=None)` returns a
+  list of `{"line", "span", "value", "tokens"}` over
+  `moxml::json::parse_lines_with`.
+- **CBOR (RFC 8949)** — `parse_cbor(bytes, *, strict=False)`,
+  `serialize_cbor(value, *, canonical=True)` (canonical = RFC 8949
+  §4.2.1 core deterministic profile: minimal lengths, definite lengths,
+  preferred floats, map keys sorted on their encoded bytes; the default),
+  `cbor_diagnostic(bytes, *, ascii_only=False)` (RFC 8949 §8 diagnostic
+  notation) and `cbor_from_diagnostic(text)` over `moxml::cbor`.
+  Errors carry the engine's byte `offset`.
+- **JSON Schema 2020-12** — `JsonSchema(schema)` accepts JSON/YAML text
+  or a Python dict; `validate(instance)` returns violation dicts
+  `{"code", "keyword", "path", "schema_path", "message", "line", "col",
+  "offset"}` (`[]` = valid) and `is_valid(instance)` the boolean form;
+  `json_schema_validate(instance, schema)` is the one-call form
+  (`moxml::jsonschema`).
+- **YAML document model** — `YamlDocument.parse(input, *,
+  schema="core12"|"compat11", max_documents=None, max_depth=None)` over
+  `moxml::yaml::parse_documents_with`: every document's
+  `explicit_start`/`explicit_end`, source `span` and node tree
+  (`.document(index)` → `{"index", "explicit_start", "explicit_end",
+  "span", "root"}`; `.root(index=0)`/`.roots()` return `YamlNode`
+  with `.kind`, `.value`, `.tag`, `.tag_id`, `.anchor`, `.style`,
+  `.flow`, `.span`, `.is_merge_key`, `.merge_value`, `.alias_target`,
+  `.items()`, `.entries()`). Merge keys (`<<`) are exposed, not
+  auto-merged. `serialize_yaml_all(values)` writes a multi-document
+  stream with explicit `---` markers (`moxml::yaml::write_documents`).
 - **YAML event stream** — `yaml_events(text)` returns the engine's
   event list in stream order (document markers with `explicit`, anchors
   and aliases, tags, scalar styles, 1-based start/end marks).
 - **TOML document model** — `TomlDocument.parse(source,
-  strict_toml_1_0=False)` retains the engine document: `.value()`,
+  strict_toml_1_0=False)` over `moxml::toml`: `.value()`,
   `.root_table()`, `.get(path)` (`"server.port"`, `"items.0.sku"`),
-  `.sourcemap()` (one dict per key/value line, table header and
-  comment: `kind`, `start`, `end`, `line`, `column`, `key`,
-  `key_start`, `key_end`, `value_start`, `value_end`), `.span(path)`,
-  `.to_toml_string()`, `.to_json_string()`,
-  `.to_json_natural_string()`, `.emit_preserving()`, and the
-  format-preserving edits `.set_value`, `.table_set`, `.table_remove`,
-  `.array_append`, `.rename_key`, `.remove_table`.
+  `.sourcemap()` (key/value, table header and comment spans),
+  `.span(path)`, `.diagnostics()` (multi-error recovery rows),
+  `.to_toml_string(string_style="literal"|"basic")`,
+  `.to_json_string()`, `.to_json_natural_string()`,
+  `.emit_preserving()`, and the format-preserving edits `.set_value`,
+  `.table_set`, `.table_remove`, `.array_append`, `.rename_key`,
+  `.remove_table`. `validate_toml(input, *, strict_toml_1_0=False)`
+  returns the diagnostics list (`status`, `line`, `column`, `message`,
+  `span`).
 - **TOML ↔ JSON Schema 2020-12** — `TomlSchema(schema)` compiles a
-  JSON Schema (the teptris 2020-12 subset; tables→objects,
-  arrays-of-tables→arrays, datetimes→RFC 3339 strings) and
+  JSON Schema (tables→objects, arrays-of-tables→arrays,
+  datetimes→RFC 3339 strings with `x-toml-datetime`) and
   `.validate(toml)` returns violation dicts `{"path", "schema_path",
-  "message"}`; `.is_valid(toml)` is the boolean form.
-- **XSD introspection** — `XsdSchema` now also exposes
-  `.root_elements()`, `.target_namespace`, `.element_info(local)`,
-  `.element_model(local)`, `.element_model_at_path(path)`,
-  `.enumerations(type_name)` (the moxml-rs `xsd::Schema` introspection
-  surface: element/attribute descriptions, the ordered content-model
-  particle tree with cardinality, enumerations, documentation).
-- **Introspection of engines and faces** — `engines()` reports the
-  engine family (`leptris`, `yeptris`, `teptris`) with each engine's
-  own version string where its Rust crate exposes one and the formats
-  it owns; `format_faces()` is the machine-readable inventory of served
-  faces and blocked faces with the owning issue.
+  "message"}` where `path` is the JSON Pointer inside the projected
+  JSON (e.g. `/port`) and `schema_path` the keyword location
+  (`/type`); `.is_valid(toml)` is the boolean form.
+  `infer_toml_schema(input)` derives a JSON Schema 2020-12 document
+  from TOML text (`moxml::toml_schema::infer_schema_from_text`).
+- **XSD introspection** — `XsdSchema` exposes `.root_elements()`,
+  `.target_namespace`, `.element_info(local)`, `.element_model(local)`,
+  `.element_model_at_path(path)`, `.enumerations(type_name)`
+  (`moxml::xsd::Schema` introspection).
+- **Versioned schema introspection** — `introspect_xsd(xsd)`,
+  `introspect_json_schema(schema)`, `introspect_toml(toml_text)` and
+  `introspect_schematron(xml)` return the structured
+  `moxml.schema-introspection/1` description as a dict:
+  XSD elements/types/attributes with `occurrence` cardinality, `facets`,
+  content-model particles and `source` locations; JSON Schema
+  `json_schema.root` (`types`, `properties`, `required`, facets);
+  TOML `toml.inferred_schema` (the mapped JSON Schema 2020-12);
+  Schematron `schematron.patterns`/`phases`. An optional `source`
+  keyword records the schema path/URI. `schema_introspection_json_schema()`
+  is the JSON Schema 2020-12 document describing the introspection
+  document itself.
+- **DTD** — `Dtd(content)` compiles a DTD declaration set and
+  `.validate(xml)` validates XML text against it (DOCTYPE allowed;
+  external entities never resolved; validation failures carry
+  `line`/`column` and `element`); `validate_internal_subset(xml)`
+  validates against a document's own DOCTYPE internal subset;
+  `introspect_dtd(content)` returns the versioned description.
+- **Engine registry** — `engines()` returns the cross-runtime
+  `moxml.engine-report/1` document (`moxml::engine_registry::engines()`:
+  every registered engine's manifest, runtime and SPI/ABI status, and
+  per-format selection with `MOXML_ENGINE_<FORMAT>` overrides);
+  `select_engine(format)` returns the selected engine for one format
+  (`{"format", "engine", "implementation", "priority", "reason"}`) and
+  raises `MoxmlError` on an unknown format, unavailable engine or bad
+  override (no silent fallback).
+- **Face inventory** — `format_faces()` is the machine-readable
+  inventory of served and blocked faces with the owning issue;
+  `rdf_capability()`, `jsonld_capability()`, `shacl_capability()`,
+  `shex_capability()` and `package_capability()` report the blocked
+  engines and their tracked blockers from the moxml-rs capability
+  functions.
 
 #### Explicit blockers (recorded in `format_faces()`, never shimmed)
 
 | Face | Blocker |
 |---|---|
-| JSON duplicate-key rejection; JSON Lines | `moxml/moxml-rs#107` (no Rust validate face or JSONL at moxml-rs 0.1.27) |
-| CBOR canonical encode (RFC 8949 §4.2.1) | `moxml/moxml-rs#108` (`yeptris::cbor::encode` does not pass `YEPTRIS_CBOR_CANONICAL`) |
-| JSON-LD 1.1/1.2 processor | `moxml/moxml-rs#108` (leptris/reptirs#2) |
-| RDF dataset face | `moxml/moxml-rs#108` (leptris/reptirs#1–#2) |
-| Package face (ZIP/OOXML/ODF/EPUB) | `moxml/moxml-rs#109` (leptris/leptris#2689) |
-| Engine selection registry / capability manifests | `moxml/moxml-rs#106` |
+| JSON-LD 1.1/1.2 processor | `leptris/reptirs#2` (moxml-rs 0.1.28 lands the models and capability; engine not implemented) |
+| RDF dataset face | `leptris/reptirs#1` (models and capability only) |
+| SHACL / ShEx | `leptris/reptirs#3` |
+| Package face (ZIP/OOXML/ODF/EPUB) | `leptris/leptris#2689` (OPC/OOXML/ODF/EPUB models only; no package engine) |
 | Conformance corpus pin + report | `moxml/conformance#1–#2` (no format-face vectors or corpus tag yet) |
 
 ### Runtime capability report
@@ -454,8 +511,9 @@ algorithms, the binding only shapes values and errors):
 
   The report delegates to moxml-rs's `capabilities::capabilities()`, so
   the binding never keeps a second, divergent copy of the answers.
-  `engines()` and `format_faces()` report the engine family and the
-  format-face inventory (served + blocked with the owning issue).
+  `engines()` returns the `moxml.engine-report/1` registry report,
+  `select_engine(format)` selects one engine, and `format_faces()` is
+  the format-face inventory (served + blocked with the owning issue).
 
 ### XSD files and schema sets
 
@@ -533,13 +591,18 @@ Cross-runtime feature matrix (moxml#922):
 | HTML5 parse | `Document::parse_html` | `parse_html` | `Context#parse_html` | `parseHtml` (engine tier) |
 | YAML / JSON / TOML faces | `yaml::parse` / `json::parse` / `toml::parse` + serialize | `parse_yaml` / `parse_yaml_all` / `serialize_yaml`, `parse_json` / `serialize_json`, `parse_toml` / `serialize_toml` | gap | `parseYaml` / `parseYamlAll` / `serializeYaml`, `parseJson` / `serializeJson`, `parseToml` / `serializeToml` |
 | Format diagnostics | engine validate door (moxml-rs#107) | gap (moxml-rs#107) | gap | `validateFormat` / `isValidFormat` |
-| CBOR (RFC 8949) | `yeptris::cbor` re-export (moxml-rs#108) | `parse_cbor` / `serialize_cbor` (canonical encode blocked: moxml-rs#108) | gap | `parseCbor` / `parseCborAll` / `serializeCbor` / `serializeCborAll` |
-| JSON Schema 2020-12 | `yeptris::schema` re-export (moxml-rs#110) | `JsonSchema` / `json_schema_validate` | gap | `compileJsonSchema` / `JsonSchema` / `validateJsonSchema` |
-| YAML document model + events | `yaml::Document`; `yeptris::event::Puller` | `YamlDocument` / `YamlNode` / `yaml_events` | gap | `parseYamlEvents`; `eachYamlDocument` / `parseYamlAllAsync` |
-| TOML document model | `toml::Document` (`sourcemap` / `span` / edits) | `TomlDocument` | gap | `parseTomlDocument` / `TomlDocument` / `validateToml` |
-| TOML ↔ JSON Schema | `teptris::schema::Schema` | `TomlSchema` | gap | `compileTomlSchema` / `TomlSchema` |
+| Strict JSON policy | `json::{parse_document, ParseOptions}` | `parse_json(..., reject_duplicate_keys=..., non_finite=...)`, `JsonDocument` | gap | `parseJson(..., {rejectDuplicateKeys})`, `validateFormat` |
+| JSON Lines | `json::{parse_lines_with, JsonLinesOptions}` | `parse_json_lines` | gap | gap (moxml-rs#107 native-only) |
+| CBOR (RFC 8949) | `moxml::cbor` | `parse_cbor` / `serialize_cbor` / `cbor_diagnostic` / `cbor_from_diagnostic` | gap | `parseCbor` / `parseCborAll` / `serializeCbor` / `serializeCborAll` |
+| JSON Schema 2020-12 | `moxml::jsonschema` | `JsonSchema` / `json_schema_validate` | gap | `compileJsonSchema` / `JsonSchema` / `validateJsonSchema` |
+| YAML document model + events | `moxml::yaml` document model; `yeptris::event::Puller` | `YamlDocument` / `YamlNode` / `yaml_events` / `serialize_yaml_all` | gap | `parseYamlEvents`; `eachYamlDocument` / `parseYamlAllAsync` |
+| TOML document model | `moxml::toml` (`sourcemap` / `span` / diagnostics / edits) | `TomlDocument` / `validate_toml` | gap | `parseTomlDocument` / `TomlDocument` / `validateToml` |
+| TOML ↔ JSON Schema | `moxml::toml_schema` | `TomlSchema` / `infer_toml_schema` | gap | `compileTomlSchema` / `TomlSchema` |
+| Schema introspection | `moxml::introspection` (`moxml.schema-introspection/1`) | `introspect_xsd` / `introspect_json_schema` / `introspect_toml` / `introspect_schematron` | gap | gap (native-only) |
+| DTD | `moxml::dtd` | `Dtd` / `validate_internal_subset` / `introspect_dtd` | gap | gap (native-only) |
+| Engine registry | `moxml::engine_registry::engines()` | `engines()` / `select_engine()` | `Adapter.capabilities` | `engineVersions()` / `formatFaces()` |
+| Blocked-face capabilities | `rdf`/`jsonld`/`shacl`/`package` capability fns | `*_capability()` | gap | `formatFaces()` notes |
 | XSD introspection | `xsd::Schema::{root_elements, element_info, element_model, enumerations}` | same on `XsdSchema` | gap | gap |
-| Engine / format introspection | `capabilities()`; `engines()`/`format_faces()` (binding) | `engines()` / `format_faces()` | `Adapter.capabilities` | `engineVersions()` / `formatFaces()` |
 | Source spans | `Document::node_span` etc. | `Document.node_span` etc. | gap (`source_spans: false`) | gap |
 | Parse error positions | `Error::line_column` | `MoxmlError.line` / `.column` / `.offset` | `ParseError#line` etc. | `ParseError.line` / `.column` / `.offset` |
 | Recover diagnostics | `ParseDiagnostic` | gap | `parse_diagnostics` | gap |
