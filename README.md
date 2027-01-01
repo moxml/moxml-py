@@ -272,11 +272,12 @@ asserts the required decision and reason code.
   `output` — the serialized string when no `sink` is given, `None` when
   written to a file-like `sink` with `write`). Records must be
   independently transformable (no whole-document lookahead).
-- **Capabilities**: `xslt_capabilities()` reports `transform`,
-  `params`, `extension_functions`, `result_streaming`,
-  `record_window_streaming` (all served) and `schema_aware` (`False`:
-  the engine exposes no schema-aware XSLT API; schema-aware transforms
-  are not simulated).
+- **Capabilities**: `xslt_capabilities()` delegates to
+  `moxml::xslt::capabilities()` and reports `transform`, `params`,
+  `extension_functions`, `result_streaming`,
+  `record_window_streaming` and, since moxml-rs 0.1.30, `schema_aware`
+  (`True`; the schema-aware compile/apply surface is not yet wrapped by
+  this binding).
 - **Tracking (SOTA 2027)**: refs moxml/moxml-py#31 and
   moxml/moxml-rs#111. Engine-side acceptance items still landing in
   leptris: leptris/leptris#2693 (typed XPath values/sequences,
@@ -376,7 +377,7 @@ over yeptris and teptris):
 
 ### Format faces: strict JSON, JSON Lines, YAML/TOML document models, CBOR, JSON Schema, introspection, DTD and engine registry
 
-The moxml-py#30 faces over **moxml-rs 0.1.28** (`moxml::formats`
+The moxml-py#30 faces over **moxml-rs 0.1.30** (`moxml::formats`
 (`moxml::json` / `moxml::yaml` / `moxml::toml`), `moxml::cbor`,
 `moxml::jsonschema`, `moxml::toml_schema`, `moxml::introspection`,
 `moxml::dtd`, `moxml::engine_registry`); the engines own the format

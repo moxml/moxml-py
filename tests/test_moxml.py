@@ -49,6 +49,23 @@ def test_doctype_allowed_with_policy():
     assert doc.to_xml() == "<x>b</x>"
 
 
+def test_internal_parameter_entity_rejected_under_safe_profile():
+    # moxml-rs 0.1.30 restored safe-profile rejection of a bare internal
+    # parameter-entity declaration (moxml/moxml-rs#125).
+    with pytest.raises(moxml.ExternalEntityError):
+        moxml.parse(
+            '<!DOCTYPE r [<!ENTITY % pe "x">]><r/>', allow_doctype=True
+        )
+
+
+def test_bom_only_utf16_input_is_an_encoding_error():
+    # moxml-rs 0.1.30 classifies a UTF-16 BOM with no payload after it as
+    # an encoding failure rather than malformed XML.
+    for payload in (b"\xff\xfe", b"\xfe\xff"):
+        with pytest.raises(moxml.InvalidEncodingError):
+            moxml.parse(payload)
+
+
 def test_max_depth_is_enforced():
     with pytest.raises(ValueError):
         moxml.parse("<a><b><c/></b></a>", max_depth=2)
@@ -1276,7 +1293,7 @@ def test_xslt_capabilities_report():
         "extension_functions": True,
         "result_streaming": True,
         "record_window_streaming": True,
-        "schema_aware": False,
+        "schema_aware": True,
     }
     for name in (
         "ExtensionFunction",
@@ -1689,6 +1706,7 @@ def test_capabilities_report():
         "parse",
         "dom",
         "xpath",
+        "xpath2",
         "css",
         "xsd",
         "xsd_set",
@@ -1711,8 +1729,6 @@ def test_capabilities_report():
         "toml",
     ):
         assert report[face] is True, face
-    for face in ("xpath2",):
-        assert report[face] is False, face
 
 
 # -- Recover diagnostics and unified model ------------------------------
