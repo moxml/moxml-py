@@ -16,8 +16,9 @@ use pyo3::create_exception;
 use pyo3::exceptions::{PyStopIteration, PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{
-    PyBool, PyBytes, PyDate, PyDateAccess, PyDateTime, PyDelta, PyDict, PyFloat, PyInt, PyIterator,
-    PyList, PyString, PyTime, PyTimeAccess, PyTuple, PyTzInfo, PyTzInfoAccess,
+    PyBool, PyByteArray, PyByteArrayMethods, PyBytes, PyDate, PyDateAccess, PyDateTime, PyDelta,
+    PyDict, PyFloat, PyInt, PyIterator, PyList, PyString, PyTime, PyTimeAccess, PyTuple, PyTzInfo,
+    PyTzInfoAccess,
 };
 use pyo3::IntoPyObjectExt;
 
@@ -40,7 +41,6 @@ use moxml::pipeline::{Pipeline, PipelineError, Selector as RsSelector};
 use moxml::reader::{self, IterparseMode, Reader as RsReader};
 use moxml::relaxng;
 use moxml::sax::{self, SaxEvent};
-use moxml::schematron;
 use moxml::schematron::{
     Finding as SchemaFinding, FindingKind, SchematronSchema as RsSchematronSchema,
     ValidateOptions as SchematronOptions, ValidationSummary,
@@ -1701,6 +1701,143 @@ impl XsdSchema {
     fn simple_valid(&self, type_name: &str, value: &str) -> bool {
         self.inner.simple_valid(type_name, value)
     }
+
+    /// Local names of the globally declared elements, sorted.
+    fn root_elements(&self) -> Vec<String> {
+        self.inner.root_elements()
+    }
+
+    /// The schema's `targetNamespace`, when declared.
+    #[getter]
+    fn target_namespace(&self) -> Option<String> {
+        self.inner.target_namespace().map(str::to_string)
+    }
+
+    /// Completion/hover description of an element declaration as a
+    /// dict `{"name", "namespace", "type_name", "documentation",
+    /// "children", "attributes", "enumerations"}`, or None when no
+    /// declaration matches `local`.
+    fn element_info<'py>(
+        &self,
+        py: Python<'py>,
+        local: &str,
+    ) -> PyResult<Option<Bound<'py, PyDict>>> {
+        self.inner
+            .element_info(local)
+            .map(|info| xsd_element_info_to_py(py, &info))
+            .transpose()
+    }
+
+    /// The rich element model for the first declaration matching
+    /// `local`: `{"element", "content", "any_attribute", "nillable",
+    /// "abstract"}` with the ordered content-model particle tree, or
+    /// None when no declaration matches.
+    fn element_model<'py>(
+        &self,
+        py: Python<'py>,
+        local: &str,
+    ) -> PyResult<Option<Bound<'py, PyDict>>> {
+        self.inner
+            .element_model(local)
+            .map(|model| xsd_element_model_to_py(py, &model))
+            .transpose()
+    }
+
+    /// The rich element model following a path of element names from a
+    /// global declaration (`["invoice", "line"]`).
+    fn element_model_at_path<'py>(
+        &self,
+        py: Python<'py>,
+        path: Vec<String>,
+    ) -> PyResult<Option<Bound<'py, PyDict>>> {
+        self.inner
+            .element_model_at_path(&path)
+            .map(|model| xsd_element_model_to_py(py, &model))
+            .transpose()
+    }
+
+    /// Enumeration facet values declared by the named simple type (a
+    /// schema simple type or `xs:NAME` builtin).
+    fn enumerations(&self, type_name: &str) -> Vec<String> {
+        self.inner.enumerations(type_name)
+    }
+}
+
+fn xsd_attribute_info_to_py<'py>(
+    py: Python<'py>,
+    attribute: &xsd::AttributeInfo,
+) -> PyResult<Bound<'py, PyDict>> {
+    let entry = PyDict::new(py);
+    entry.set_item("name", &attribute.name)?;
+    entry.set_item("namespace", attribute.namespace.as_deref())?;
+    entry.set_item("required", attribute.required)?;
+    entry.set_item("type_name", attribute.type_name.as_deref())?;
+    entry.set_item("documentation", attribute.documentation.as_deref())?;
+    entry.set_item("enumerations", &attribute.enumerations)?;
+    Ok(entry)
+}
+
+fn xsd_element_info_to_py<'py>(
+    py: Python<'py>,
+    info: &xsd::ElementInfo,
+) -> PyResult<Bound<'py, PyDict>> {
+    let entry = PyDict::new(py);
+    entry.set_item("name", &info.name)?;
+    entry.set_item("namespace", info.namespace.as_deref())?;
+    entry.set_item("type_name", info.type_name.as_deref())?;
+    entry.set_item("documentation", info.documentation.as_deref())?;
+    entry.set_item("children", &info.children)?;
+    let attributes = PyList::empty(py);
+    for attribute in &info.attributes {
+        attributes.append(xsd_attribute_info_to_py(py, attribute)?)?;
+    }
+    entry.set_item("attributes", attributes)?;
+    entry.set_item("enumerations", &info.enumerations)?;
+    Ok(entry)
+}
+
+fn xsd_particle_info_to_py<'py>(
+    py: Python<'py>,
+    particle: &xsd::ParticleInfo,
+) -> PyResult<Bound<'py, PyDict>> {
+    let entry = PyDict::new(py);
+    entry.set_item("kind", &particle.kind)?;
+    entry.set_item("name", particle.name.as_deref())?;
+    entry.set_item("namespace", particle.namespace.as_deref())?;
+    entry.set_item("type_name", particle.type_name.as_deref())?;
+    entry.set_item("documentation", particle.documentation.as_deref())?;
+    entry.set_item("min_occurs", particle.min_occurs)?;
+    entry.set_item("max_occurs", particle.max_occurs)?;
+    entry.set_item("process_contents", particle.process_contents.as_deref())?;
+    let children = PyList::empty(py);
+    for child in &particle.children {
+        children.append(xsd_particle_info_to_py(py, child)?)?;
+    }
+    entry.set_item("children", children)?;
+    Ok(entry)
+}
+
+fn xsd_element_model_to_py<'py>(
+    py: Python<'py>,
+    model: &xsd::ElementModel,
+) -> PyResult<Bound<'py, PyDict>> {
+    let entry = PyDict::new(py);
+    entry.set_item("element", xsd_element_info_to_py(py, &model.element)?)?;
+    match &model.content {
+        Some(particle) => entry.set_item("content", xsd_particle_info_to_py(py, particle)?)?,
+        None => entry.set_item("content", py.None())?,
+    }
+    match &model.any_attribute {
+        Some(wildcard) => {
+            let dict = PyDict::new(py);
+            dict.set_item("process_contents", &wildcard.process_contents)?;
+            entry.set_item("any_attribute", dict)?;
+        }
+        None => entry.set_item("any_attribute", py.None())?,
+    }
+    entry.set_item("nillable", model.nillable)?;
+    entry.set_item("abstract", model.abstract_)?;
+    Ok(entry)
 }
 
 fn with_xsd_schema<T>(
@@ -3516,6 +3653,7 @@ fn engine_value_to_py<'py>(py: Python<'py>, value: &yeptris::Value) -> PyResult<
 enum TextFormat {
     Yaml,
     Json,
+    Cbor,
 }
 
 impl TextFormat {
@@ -3523,17 +3661,20 @@ impl TextFormat {
         match self {
             TextFormat::Yaml => "YAML",
             TextFormat::Json => "JSON",
+            TextFormat::Cbor => "CBOR",
         }
     }
 }
 
 /// A Python mapping key as an engine value: YAML takes any scalar key
-/// (str, int, float, bool, None); JSON object keys are strings only.
+/// (str, int, float, bool, None); JSON and CBOR object keys are
+/// strings only.
 fn py_to_engine_key(key: &Bound<'_, PyAny>, format: TextFormat) -> PyResult<yeptris::Value> {
-    if matches!(format, TextFormat::Json) {
+    if matches!(format, TextFormat::Json | TextFormat::Cbor) {
         let Ok(text) = key.cast::<PyString>() else {
             return Err(PyTypeError::new_err(format!(
-                "JSON object keys must be str (got {})",
+                "{} object keys must be str (got {})",
+                format.name(),
                 py_type_name(key)
             )));
         };
@@ -3942,12 +4083,24 @@ fn serialize_json(py: Python<'_>, value: &Bound<'_, PyAny>) -> PyResult<String> 
     fmt_json::serialize(&value).map_err(|e| engine_err(py, e))
 }
 
-/// Parses a TOML document into a Python dict (`moxml::toml::parse`);
-/// the four datetime shapes become datetime.datetime / datetime.date /
-/// datetime.time objects.
+/// Parses a TOML document into a Python dict (`moxml::toml` over
+/// teptris); the four datetime shapes become datetime.datetime /
+/// datetime.date / datetime.time objects. `strict_toml_1_0=True`
+/// selects the strict TOML 1.0 grammar (rejecting TOML 1.1-only
+/// constructs); the default is the TOML 1.1 superset.
 #[pyfunction]
-fn parse_toml<'py>(py: Python<'py>, input: &str) -> PyResult<Bound<'py, PyAny>> {
-    let value = fmt_toml::parse(input).map_err(|e| toml_err(py, e))?;
+#[pyo3(signature = (input, *, strict_toml_1_0=false))]
+fn parse_toml<'py>(
+    py: Python<'py>,
+    input: &str,
+    strict_toml_1_0: bool,
+) -> PyResult<Bound<'py, PyAny>> {
+    let options = moxml::teptris::LoadOptions::strict_toml_1_0(strict_toml_1_0);
+    let document = fmt_toml::Document::parse_with(input.as_bytes(), &options)
+        .map_err(|error| toml_err(py, fmt_toml::Error::Parse(error)))?;
+    let value = document
+        .to_value()
+        .map_err(|error| toml_err(py, fmt_toml::Error::Engine(error)))?;
     toml_value_to_py(py, &value)
 }
 
@@ -3963,6 +4116,16 @@ fn serialize_toml(py: Python<'_>, value: &Bound<'_, PyAny>) -> PyResult<String> 
 
 /// The runtime capability report: the faces this binding serves, under
 /// the model's capability names (the same key set on every runtime).
+/// Delegates to moxml-rs's `capabilities::capabilities()` so the
+/// binding never keeps a second, divergent copy of the answers.
+#[pyfunction]
+fn capabilities<'py>(py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
+    let report = PyDict::new(py);
+    for (key, served) in moxml::capabilities::capabilities() {
+        report.set_item(key, served)?;
+    }
+    Ok(report)
+}
 
 fn unified_err(error: rs_unified::Error) -> PyErr {
     MoxmlError::new_err(error.to_string())
@@ -4205,38 +4368,993 @@ impl UnifiedDocument {
     }
 }
 
+// -- Engine/capability introspection -------------------------------------
+
+fn engine_entry<'py>(
+    py: Python<'py>,
+    version: Option<&str>,
+    formats: &[&str],
+) -> PyResult<Bound<'py, PyDict>> {
+    let entry = PyDict::new(py);
+    entry.set_item("version", version)?;
+    entry.set_item("formats", formats.to_vec())?;
+    Ok(entry)
+}
+
+/// The engine family this runtime binds: each engine's own version
+/// string (`None` where its Rust crate exposes no accessor) and the
+/// formats it owns. This is discovery only — the engine-selection
+/// registry (capability manifests, priority, `MOXML_ENGINE_*` env
+/// override, ABI check) is moxml/moxml-rs#106.
 #[pyfunction]
-fn capabilities<'py>(py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
+fn engines<'py>(py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
     let report = PyDict::new(py);
-    for (key, value) in [
-        ("parse", true),
-        ("dom", true),
-        ("xpath", true),
-        ("xpath2", false),
-        ("css", true),
-        ("xsd", xsd::supported()),
-        ("xsd_set", true),
-        ("relaxng", relaxng::supported()),
-        ("schematron", schematron::supported()),
-        ("xslt", xslt::supported()),
-        ("c14n", true),
-        ("streaming", true),
-        ("digest", true),
-        ("html", true),
-        ("signature", true),
-        ("source_spans", true),
-        ("parse_error_positions", true),
-        ("recover_diagnostics", true),
-        ("untrusted_profile", true),
-        ("data_plane_rows", true),
-        ("unified", true),
-        ("yaml", true),
-        ("json", true),
-        ("toml", true),
-    ] {
-        report.set_item(key, value)?;
-    }
+    report.set_item("leptris", engine_entry(py, None, &["xml", "html"])?)?;
+    report.set_item(
+        "yeptris",
+        engine_entry(py, Some(yeptris::version()), &["yaml", "json", "cbor"])?,
+    )?;
+    report.set_item(
+        "teptris",
+        engine_entry(py, Some(moxml::teptris::engine_version()), &["toml"])?,
+    )?;
     Ok(report)
+}
+
+fn face_entry<'py>(
+    py: Python<'py>,
+    served: bool,
+    blocker: Option<&str>,
+    note: Option<&str>,
+) -> PyResult<Bound<'py, PyDict>> {
+    let entry = PyDict::new(py);
+    entry.set_item("served", served)?;
+    entry.set_item("blocker", blocker)?;
+    entry.set_item("note", note)?;
+    Ok(entry)
+}
+
+/// The format-face inventory: the faces this runtime serves over
+/// moxml-rs 0.1.27, and the faces that are blocked with the owning
+/// issue. A blocked face is never shimmed in Python.
+#[pyfunction]
+fn format_faces<'py>(py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
+    let report = PyDict::new(py);
+    report.set_item(
+        "json",
+        face_entry(
+            py,
+            true,
+            None,
+            Some(
+                "strict RFC 8259 parse; engine JSON writer; duplicate keys fold to the last value",
+            ),
+        )?,
+    )?;
+    report.set_item(
+        "json_duplicate_key_rejection",
+        face_entry(
+            py,
+            false,
+            Some("moxml/moxml-rs#107"),
+            Some("no Rust validate face at yeptris-rs 0.6.122; duplicate keys fold"),
+        )?,
+    )?;
+    report.set_item(
+        "jsonl",
+        face_entry(
+            py,
+            false,
+            Some("moxml/moxml-rs#107"),
+            Some("JSON Lines multi-document stream face is not exposed at moxml-rs 0.1.27"),
+        )?,
+    )?;
+    report.set_item(
+        "yaml",
+        face_entry(
+            py,
+            true,
+            None,
+            Some("YAML 1.2 parse/serialize and multi-document streams"),
+        )?,
+    )?;
+    report.set_item(
+        "yaml_document_model",
+        face_entry(
+            py,
+            true,
+            None,
+            Some(
+                "YamlDocument/YamlNode: tags, anchors, aliases, styles and duplicate mapping pairs",
+            ),
+        )?,
+    )?;
+    report.set_item(
+        "yaml_events",
+        face_entry(
+            py,
+            true,
+            None,
+            Some("event stream with document markers, anchors/aliases, tags and marks"),
+        )?,
+    )?;
+    report.set_item(
+        "toml",
+        face_entry(
+            py,
+            true,
+            None,
+            Some("TOML 1.1 parse/serialize with the optional strict TOML 1.0 grammar"),
+        )?,
+    )?;
+    report.set_item(
+        "toml_document_model",
+        face_entry(
+            py,
+            true,
+            None,
+            Some("TomlDocument: key-path lookup, sourcemap/spans, canonical re-emit, format-preserving edits"),
+        )?,
+    )?;
+    report.set_item(
+        "toml_schema",
+        face_entry(
+            py,
+            true,
+            None,
+            Some("JSON Schema 2020-12 over TOML (teptris schema compile/validate)"),
+        )?,
+    )?;
+    report.set_item(
+        "cbor",
+        face_entry(
+            py,
+            true,
+            None,
+            Some("RFC 8949 decode/encode over an engine re-export (moxml::yeptris::cbor)"),
+        )?,
+    )?;
+    report.set_item(
+        "cbor_canonical_encode",
+        face_entry(
+            py,
+            false,
+            Some("moxml/moxml-rs#108"),
+            Some("yeptris::cbor::encode passes opts 0 (no YEPTRIS_CBOR_CANONICAL): RFC 8949 section 4.2.1 map ordering is not requested"),
+        )?,
+    )?;
+    report.set_item(
+        "jsonschema",
+        face_entry(
+            py,
+            true,
+            None,
+            Some("JSON Schema draft 2020-12 compile/validate over moxml::yeptris::schema"),
+        )?,
+    )?;
+    report.set_item(
+        "jsonld",
+        face_entry(
+            py,
+            false,
+            Some("moxml/moxml-rs#108"),
+            Some("JSON-LD 1.1/1.2 processor awaits leptris/reptirs#2"),
+        )?,
+    )?;
+    report.set_item(
+        "rdf",
+        face_entry(
+            py,
+            false,
+            Some("moxml/moxml-rs#108"),
+            Some("RDF dataset face awaits leptris/reptirs#1 and leptris/reptirs#2"),
+        )?,
+    )?;
+    report.set_item(
+        "package",
+        face_entry(
+            py,
+            false,
+            Some("moxml/moxml-rs#109"),
+            Some("ZIP/OOXML/ODF/EPUB package face awaits leptris/leptris#2689"),
+        )?,
+    )?;
+    report.set_item(
+        "schema_introspection",
+        face_entry(
+            py,
+            true,
+            None,
+            Some("XSD element/attribute/content-model and Schematron pattern/phase introspection"),
+        )?,
+    )?;
+    report.set_item(
+        "engine_selection_registry",
+        face_entry(
+            py,
+            false,
+            Some("moxml/moxml-rs#106"),
+            Some("capability manifests and MOXML_ENGINE_* selection await moxml-rs#106; engines() reports the available discovery"),
+        )?,
+    )?;
+    Ok(report)
+}
+
+// -- CBOR face (RFC 8949) ------------------------------------------------
+
+fn buffer_bytes(obj: &Bound<'_, PyAny>) -> PyResult<Vec<u8>> {
+    if let Ok(bytes) = obj.cast::<PyBytes>() {
+        return Ok(bytes.as_bytes().to_vec());
+    }
+    if let Ok(bytes) = obj.cast::<PyByteArray>() {
+        return Ok(bytes.to_vec());
+    }
+    Err(PyTypeError::new_err(format!(
+        "expected bytes or bytearray (got {})",
+        py_type_name(obj)
+    )))
+}
+
+/// The byte offset the engine names in a CBOR error message ("... at
+/// byte N"), when present. CBOR is binary: no line/column.
+fn byte_offset_in_message(message: &str) -> Option<usize> {
+    let (_, tail) = message.rsplit_once("at byte ")?;
+    let digits: String = tail.chars().take_while(|c| c.is_ascii_digit()).collect();
+    if digits.is_empty() {
+        return None;
+    }
+    digits.parse().ok()
+}
+
+fn cbor_err(py: Python<'_>, e: yeptris::Error) -> PyErr {
+    let message = e.to_string();
+    if let Some(offset) = byte_offset_in_message(&message) {
+        return position_err(py, message, Some(offset), None, None);
+    }
+    let (line, column) = engine_line_column(&message);
+    format_err(py, message, line, column)
+}
+
+/// Decodes one CBOR data item (RFC 8949) into Python values. Input is
+/// `bytes`/`bytearray` (CBOR carries every byte value; text is never
+/// silently UTF-8'd). Malformed input raises `MoxmlError` carrying the
+/// engine's byte `offset` (CBOR has no line/column).
+#[pyfunction]
+fn parse_cbor<'py>(py: Python<'py>, data: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
+    let bytes = buffer_bytes(data)?;
+    let value = yeptris::cbor::decode(&bytes).map_err(|e| cbor_err(py, e))?;
+    engine_value_to_py(py, &value)
+}
+
+/// Encodes a JSON-shaped Python value as one CBOR data item through the
+/// engine (`yeptris::cbor::encode`). The engine's Rust wrapper requests
+/// the default encoder options, not `YEPTRIS_CBOR_CANONICAL`: the
+/// output is a valid RFC 8949 item, but RFC 8949 section 4.2.1
+/// canonical map ordering is blocked on moxml/moxml-rs#108.
+#[pyfunction]
+fn serialize_cbor<'py>(
+    py: Python<'py>,
+    value: &Bound<'py, PyAny>,
+) -> PyResult<Bound<'py, PyBytes>> {
+    let value = py_to_engine_value(value, TextFormat::Cbor, 0)?;
+    let bytes = yeptris::cbor::encode(&value).map_err(|e| engine_err(py, e))?;
+    Ok(PyBytes::new(py, &bytes))
+}
+
+// -- JSON Schema 2020-12 face --------------------------------------------
+
+fn json_schema_source(py: Python<'_>, schema: &Bound<'_, PyAny>) -> PyResult<String> {
+    if let Ok(text) = schema.cast::<PyString>() {
+        return Ok(text.to_str()?.to_string());
+    }
+    let value = py_to_engine_value(schema, TextFormat::Json, 0)?;
+    fmt_json::serialize(&value).map_err(|e| engine_err(py, e))
+}
+
+fn json_schema_instance_bytes(py: Python<'_>, instance: &Bound<'_, PyAny>) -> PyResult<Vec<u8>> {
+    if let Ok(text) = instance.cast::<PyString>() {
+        return Ok(text.to_str()?.as_bytes().to_vec());
+    }
+    let value = py_to_engine_value(instance, TextFormat::Json, 0)?;
+    let text = fmt_json::serialize(&value).map_err(|e| engine_err(py, e))?;
+    Ok(text.into_bytes())
+}
+
+fn schema_violation_to_py<'py>(
+    py: Python<'py>,
+    violation: &yeptris::schema::Violation,
+) -> PyResult<Bound<'py, PyDict>> {
+    let entry = PyDict::new(py);
+    entry.set_item("code", violation.code)?;
+    entry.set_item("keyword", violation.keyword)?;
+    entry.set_item("path", &violation.path)?;
+    entry.set_item("schema_path", &violation.schema_path)?;
+    entry.set_item("message", &violation.message)?;
+    entry.set_item("line", violation.line)?;
+    entry.set_item("col", violation.col)?;
+    entry.set_item("offset", violation.offset)?;
+    Ok(entry)
+}
+
+fn schema_violations_to_py<'py>(
+    py: Python<'py>,
+    violations: &[yeptris::schema::Violation],
+) -> PyResult<Bound<'py, PyList>> {
+    let items = PyList::empty(py);
+    for violation in violations {
+        items.append(schema_violation_to_py(py, violation)?)?;
+    }
+    Ok(items)
+}
+
+/// A compiled JSON Schema (draft 2020-12 practical subset) over
+/// `moxml::yeptris::schema`: compile once, validate many. `validate`
+/// returns every violation as a dict `{"code", "keyword", "path",
+/// "schema_path", "message", "line", "col", "offset"}` (empty = valid;
+/// `line`/`col` are 0 when the engine could not attribute a position).
+/// moxml/moxml-rs#110 will land the harmonized schema face; this binds
+/// the engine re-export in the meantime.
+#[pyclass]
+pub struct JsonSchema {
+    inner: yeptris::schema::Schema,
+}
+
+#[pymethods]
+impl JsonSchema {
+    #[new]
+    fn new(py: Python<'_>, schema: &Bound<'_, PyAny>) -> PyResult<Self> {
+        let source = json_schema_source(py, schema)?;
+        yeptris::schema::Schema::compile(&source)
+            .map(|inner| JsonSchema { inner })
+            .map_err(|error| MoxmlError::new_err(error.to_string()))
+    }
+
+    /// Validates YAML/JSON text or a Python value (dict/list/scalar).
+    fn validate<'py>(
+        &self,
+        py: Python<'py>,
+        instance: &Bound<'py, PyAny>,
+    ) -> PyResult<Bound<'py, PyList>> {
+        let bytes = json_schema_instance_bytes(py, instance)?;
+        let violations = self.inner.validate(&bytes).map_err(|e| engine_err(py, e))?;
+        schema_violations_to_py(py, &violations)
+    }
+
+    /// True when the instance parses and carries no violation.
+    fn is_valid(&self, py: Python<'_>, instance: &Bound<'_, PyAny>) -> PyResult<bool> {
+        let bytes = json_schema_instance_bytes(py, instance)?;
+        let violations = self.inner.validate(&bytes).map_err(|e| engine_err(py, e))?;
+        Ok(violations.is_empty())
+    }
+
+    fn __repr__(&self) -> String {
+        "<moxml.JsonSchema>".to_string()
+    }
+}
+
+/// Compiles `schema` (a JSON/YAML schema string, a Python dict, or a
+/// compiled `JsonSchema`) and validates `instance`; returns the
+/// violation list.
+#[pyfunction]
+fn json_schema_validate<'py>(
+    py: Python<'py>,
+    instance: &Bound<'py, PyAny>,
+    schema: &Bound<'py, PyAny>,
+) -> PyResult<Bound<'py, PyList>> {
+    if let Ok(compiled) = schema.cast::<JsonSchema>() {
+        return compiled.borrow().validate(py, instance);
+    }
+    let source = json_schema_source(py, schema)?;
+    let compiled = yeptris::schema::Schema::compile(&source)
+        .map_err(|error| MoxmlError::new_err(error.to_string()))?;
+    let bytes = json_schema_instance_bytes(py, instance)?;
+    let violations = compiled.validate(&bytes).map_err(|e| engine_err(py, e))?;
+    schema_violations_to_py(py, &violations)
+}
+
+// -- TOML <-> JSON Schema 2020-12 face -----------------------------------
+
+fn toml_schema_violation_to_py<'py>(
+    py: Python<'py>,
+    violation: &moxml::teptris::schema::Violation,
+) -> PyResult<Bound<'py, PyDict>> {
+    let entry = PyDict::new(py);
+    entry.set_item("path", &violation.path)?;
+    entry.set_item("schema_path", &violation.schema_path)?;
+    entry.set_item("message", &violation.message)?;
+    Ok(entry)
+}
+
+/// A compiled JSON Schema over TOML (the teptris 2020-12 practical
+/// subset and the documented TOML<->JSON Schema mapping: tables to
+/// objects, arrays-of-tables to arrays, datetimes to RFC 3339
+/// strings). Mirrors `compileTomlSchema` in moxml-ts.
+#[pyclass(name = "TomlSchema")]
+pub struct TomlSchema {
+    inner: moxml::teptris::schema::Schema,
+}
+
+#[pymethods]
+impl TomlSchema {
+    #[new]
+    fn new(py: Python<'_>, schema: &Bound<'_, PyAny>) -> PyResult<Self> {
+        let source = json_schema_source(py, schema)?;
+        moxml::teptris::schema::Schema::compile(&source)
+            .map(|inner| TomlSchema { inner })
+            .map_err(|error| MoxmlError::new_err(error.to_string()))
+    }
+
+    /// Every violation for raw TOML text (empty = valid): `path` is the
+    /// materialized TOML path, `schema_path` the schema position and
+    /// `message` the reason.
+    fn validate<'py>(&self, py: Python<'py>, toml: &str) -> PyResult<Bound<'py, PyList>> {
+        let violations = self
+            .inner
+            .validate(toml.as_bytes())
+            .map_err(|error| toml_engine_err(py, error))?;
+        let items = PyList::empty(py);
+        for violation in &violations {
+            items.append(toml_schema_violation_to_py(py, violation)?)?;
+        }
+        Ok(items)
+    }
+
+    /// True when the document parses and carries no violation.
+    fn is_valid(&self, toml: &str) -> bool {
+        self.inner.is_valid(toml)
+    }
+
+    fn __repr__(&self) -> String {
+        "<moxml.TomlSchema>".to_string()
+    }
+}
+
+// -- YAML document model and event stream --------------------------------
+
+fn yaml_event_kind_name(kind: yeptris::event::EventKind) -> &'static str {
+    use yeptris::event::EventKind::*;
+    match kind {
+        StreamStart => "stream-start",
+        StreamEnd => "stream-end",
+        DocumentStart => "document-start",
+        DocumentEnd => "document-end",
+        SequenceStart => "sequence-start",
+        SequenceEnd => "sequence-end",
+        MappingStart => "mapping-start",
+        MappingEnd => "mapping-end",
+        Scalar => "scalar",
+        Alias => "alias",
+    }
+}
+
+fn yaml_style_name(style: fmt_yaml::Style) -> Option<&'static str> {
+    match style {
+        fmt_yaml::Style::Plain => Some("plain"),
+        fmt_yaml::Style::SingleQuoted => Some("single"),
+        fmt_yaml::Style::DoubleQuoted => Some("double"),
+        fmt_yaml::Style::Literal => Some("literal"),
+        fmt_yaml::Style::Folded => Some("folded"),
+        fmt_yaml::Style::Any => None,
+    }
+}
+
+fn lossy_utf8(bytes: &[u8]) -> String {
+    String::from_utf8_lossy(bytes).into_owned()
+}
+
+/// The YAML event stream (`yeptris::event::Puller` over
+/// `moxml::yeptris`): every event of every document in stream order —
+/// document markers, anchors/aliases, tags, scalar styles and 1-based
+/// start/end marks. A dict per event `{"type", "line", "column",
+/// "end_line", "end_column", "value", "anchor", "tag", "style",
+/// "implicit", "flow", "explicit"}`; absent properties are None.
+#[pyfunction]
+fn yaml_events<'py>(py: Python<'py>, input: &str) -> PyResult<Bound<'py, PyList>> {
+    let mut puller =
+        yeptris::event::Puller::new(input.as_bytes()).map_err(|e| engine_err(py, e))?;
+    let list = PyList::empty(py);
+    for event in puller.events() {
+        let event = event.map_err(|e| engine_err(py, e))?;
+        let entry = PyDict::new(py);
+        entry.set_item("type", yaml_event_kind_name(event.kind()))?;
+        entry.set_item("line", event.line())?;
+        entry.set_item("column", event.col())?;
+        entry.set_item("end_line", event.end_line())?;
+        entry.set_item("end_column", event.end_col())?;
+        entry.set_item("value", event.value_str())?;
+        entry.set_item("anchor", event.anchor().map(lossy_utf8))?;
+        entry.set_item("tag", event.tag().map(lossy_utf8))?;
+        entry.set_item("style", yaml_style_name(event.style()))?;
+        entry.set_item("implicit", event.implicit())?;
+        entry.set_item("flow", event.flow())?;
+        entry.set_item("explicit", event.explicit_marker())?;
+        list.append(entry)?;
+    }
+    puller.status().map_err(|e| engine_err(py, e))?;
+    Ok(list)
+}
+
+/// The deepest node nesting `YamlDocument` snapshots; deeper levels
+/// (and cyclic alias chains) stop expanding instead of recursing
+/// forever.
+const YAML_NODE_MAX_DEPTH: usize = 256;
+
+#[derive(Clone)]
+struct YamlNodeData {
+    kind: &'static str,
+    value: Option<String>,
+    tag: Option<String>,
+    anchor: Option<String>,
+    style: Option<&'static str>,
+    items: Vec<YamlNodeData>,
+    entries: Vec<(YamlNodeData, YamlNodeData)>,
+    alias_target: Option<Box<YamlNodeData>>,
+}
+
+fn yaml_node_data(node: &fmt_yaml::Node<'_>, depth: usize) -> YamlNodeData {
+    let kind = match node.kind() {
+        fmt_yaml::NodeKind::Scalar => "scalar",
+        fmt_yaml::NodeKind::Sequence => "sequence",
+        fmt_yaml::NodeKind::Mapping => "mapping",
+        fmt_yaml::NodeKind::Alias => "alias",
+    };
+    let mut data = YamlNodeData {
+        kind,
+        value: node.str().map(str::to_string),
+        tag: node.tag().map(lossy_utf8),
+        anchor: node.anchor().map(lossy_utf8),
+        style: yaml_style_name(node.style()),
+        items: Vec::new(),
+        entries: Vec::new(),
+        alias_target: None,
+    };
+    if depth >= YAML_NODE_MAX_DEPTH {
+        return data;
+    }
+    match kind {
+        "sequence" => {
+            for index in 0..node.seq_count() {
+                match node.seq_at(index) {
+                    Some(child) => data.items.push(yaml_node_data(&child, depth + 1)),
+                    None => break,
+                }
+            }
+        }
+        "mapping" => {
+            for index in 0..node.map_count() {
+                match node.map_at(index) {
+                    Some((key, value)) => data.entries.push((
+                        yaml_node_data(&key, depth + 1),
+                        yaml_node_data(&value, depth + 1),
+                    )),
+                    None => break,
+                }
+            }
+        }
+        "alias" => {
+            if let Some(target) = node.alias_target() {
+                data.alias_target = Some(Box::new(yaml_node_data(&target, depth + 1)));
+            }
+        }
+        _ => {}
+    }
+    data
+}
+
+/// One YAML node (moxml-rs `moxml::yaml::Node` snapshot): `kind`
+/// (`"scalar"`, `"sequence"`, `"mapping"`, `"alias"`), `value`, `tag`,
+/// `anchor`, `style` (`"plain"`, `"single"`, `"double"`, `"literal"`,
+/// `"folded"`), `items`/`entries` and the resolved `alias_target`.
+/// Duplicate mapping keys are kept in document order.
+#[pyclass]
+#[derive(Clone)]
+pub struct YamlNode {
+    data: YamlNodeData,
+}
+
+#[pymethods]
+impl YamlNode {
+    #[getter]
+    fn kind(&self) -> &'static str {
+        self.data.kind
+    }
+
+    #[getter]
+    fn value(&self) -> Option<&str> {
+        self.data.value.as_deref()
+    }
+
+    #[getter]
+    fn tag(&self) -> Option<&str> {
+        self.data.tag.as_deref()
+    }
+
+    #[getter]
+    fn anchor(&self) -> Option<&str> {
+        self.data.anchor.as_deref()
+    }
+
+    #[getter]
+    fn style(&self) -> Option<&'static str> {
+        self.data.style
+    }
+
+    /// The node this alias resolves to, when it resolved.
+    #[getter]
+    fn alias_target(&self, py: Python<'_>) -> PyResult<Option<Py<YamlNode>>> {
+        match &self.data.alias_target {
+            Some(target) => Ok(Some(Py::new(
+                py,
+                YamlNode {
+                    data: (**target).clone(),
+                },
+            )?)),
+            None => Ok(None),
+        }
+    }
+
+    /// The items of a sequence, in order.
+    fn items<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyList>> {
+        let list = PyList::empty(py);
+        for item in &self.data.items {
+            list.append(Py::new(py, YamlNode { data: item.clone() })?)?;
+        }
+        Ok(list)
+    }
+
+    /// The `(key, value)` pairs of a mapping, in document order.
+    fn entries<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyList>> {
+        let list = PyList::empty(py);
+        for (key, value) in &self.data.entries {
+            let pair = PyTuple::new(
+                py,
+                [
+                    Py::new(py, YamlNode { data: key.clone() })?,
+                    Py::new(
+                        py,
+                        YamlNode {
+                            data: value.clone(),
+                        },
+                    )?,
+                ],
+            )?;
+            list.append(pair)?;
+        }
+        Ok(list)
+    }
+
+    fn __repr__(&self) -> String {
+        match self.data.value.as_deref() {
+            Some(value) => format!("<moxml.YamlNode kind={} value={:?}>", self.data.kind, value),
+            None => format!("<moxml.YamlNode kind={}>", self.data.kind),
+        }
+    }
+}
+
+/// A parsed YAML document (moxml-rs `moxml::yaml::Document`): every
+/// document of the stream, with tags, anchors/aliases and styles
+/// preserved. `root(index)` snapshots the document's root node.
+#[pyclass]
+pub struct YamlDocument {
+    source: String,
+}
+
+impl YamlDocument {
+    fn parsed<'a>(&'a self, py: Python<'_>) -> PyResult<fmt_yaml::Document<'a>> {
+        fmt_yaml::document(self.source.as_bytes()).map_err(|e| engine_err(py, e))
+    }
+}
+
+#[pymethods]
+impl YamlDocument {
+    #[new]
+    fn new(py: Python<'_>, input: &str) -> PyResult<Self> {
+        fmt_yaml::document(input.as_bytes()).map_err(|e| engine_err(py, e))?;
+        Ok(YamlDocument {
+            source: input.to_string(),
+        })
+    }
+
+    #[staticmethod]
+    fn parse(py: Python<'_>, input: &str) -> PyResult<Self> {
+        Self::new(py, input)
+    }
+
+    /// The number of documents in the stream.
+    #[getter]
+    fn document_count(&self, py: Python<'_>) -> PyResult<usize> {
+        Ok(self.parsed(py)?.document_count())
+    }
+
+    /// The root node of document `index` (default 0); None when absent.
+    #[pyo3(signature = (index=0))]
+    fn root(&self, py: Python<'_>, index: usize) -> PyResult<Option<Py<YamlNode>>> {
+        let doc = self.parsed(py)?;
+        match doc.root(index) {
+            Some(node) => Ok(Some(Py::new(
+                py,
+                YamlNode {
+                    data: yaml_node_data(&node, 0),
+                },
+            )?)),
+            None => Ok(None),
+        }
+    }
+
+    /// Every document's root node, in stream order.
+    fn roots<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyList>> {
+        let doc = self.parsed(py)?;
+        let list = PyList::empty(py);
+        for index in 0..doc.document_count() {
+            if let Some(node) = doc.root(index) {
+                list.append(Py::new(
+                    py,
+                    YamlNode {
+                        data: yaml_node_data(&node, 0),
+                    },
+                )?)?;
+            }
+        }
+        Ok(list)
+    }
+
+    fn __repr__(&self, py: Python<'_>) -> String {
+        match self.parsed(py) {
+            Ok(doc) => format!("<moxml.YamlDocument documents={}>", doc.document_count()),
+            Err(_) => "<moxml.YamlDocument>".to_string(),
+        }
+    }
+}
+
+// -- TOML document model --------------------------------------------------
+
+fn toml_span_kind_name(kind: moxml::teptris::SpanKind) -> &'static str {
+    use moxml::teptris::SpanKind::*;
+    match kind {
+        KeyValue => "keyvalue",
+        Table => "table",
+        TableArray => "table_array",
+        Comment => "comment",
+    }
+}
+
+fn toml_span_to_py<'py>(
+    py: Python<'py>,
+    span: &moxml::teptris::Span,
+) -> PyResult<Bound<'py, PyDict>> {
+    let entry = PyDict::new(py);
+    entry.set_item("kind", toml_span_kind_name(span.kind))?;
+    entry.set_item("start", span.start)?;
+    entry.set_item("end", span.end)?;
+    entry.set_item("line", span.line)?;
+    entry.set_item("column", span.column)?;
+    entry.set_item("key", span.key.as_deref())?;
+    entry.set_item("key_start", span.key_start)?;
+    entry.set_item("key_end", span.key_end)?;
+    entry.set_item("value_start", span.value_start)?;
+    entry.set_item("value_end", span.value_end)?;
+    Ok(entry)
+}
+
+fn toml_engine_err(py: Python<'_>, error: fmt_toml::EngineError) -> PyErr {
+    let message = error.to_string();
+    let (line, column) = engine_line_column(&message);
+    format_err(py, message, line, column)
+}
+
+/// A parsed TOML document (moxml-rs `moxml::toml::Document` over
+/// teptris): key-path lookup, statement source spans, canonical
+/// re-emit and format-preserving edits.
+///
+/// The engine document is re-established from the retained source on
+/// each call (teptris documents own a raw handle and are Send but not
+/// Sync); edits rewrite the source with `emit_preserving`, so the
+/// original bytes (comments, blank lines, formatting) survive exactly.
+#[pyclass(name = "TomlDocument")]
+pub struct TomlDocument {
+    source: String,
+    strict_toml_1_0: bool,
+}
+
+impl TomlDocument {
+    fn document(&self) -> Result<fmt_toml::Document, fmt_toml::ParseError> {
+        let options = moxml::teptris::LoadOptions::strict_toml_1_0(self.strict_toml_1_0);
+        fmt_toml::Document::parse_with(self.source.as_bytes(), &options)
+    }
+
+    fn document_err(py: Python<'_>, error: fmt_toml::ParseError) -> PyErr {
+        toml_err(py, fmt_toml::Error::Parse(error))
+    }
+
+    fn rewrite(&mut self, py: Python<'_>, document: &fmt_toml::Document) -> PyResult<()> {
+        self.source = document
+            .emit_preserving()
+            .map_err(|error| toml_engine_err(py, error))?;
+        Ok(())
+    }
+}
+
+#[pymethods]
+impl TomlDocument {
+    /// Parses TOML into a retained document. `strict_toml_1_0=True`
+    /// selects the strict TOML 1.0 grammar (default: the TOML 1.1
+    /// superset).
+    #[staticmethod]
+    #[pyo3(signature = (input, *, strict_toml_1_0=false))]
+    fn parse(py: Python<'_>, input: &str, strict_toml_1_0: bool) -> PyResult<Self> {
+        let options = moxml::teptris::LoadOptions::strict_toml_1_0(strict_toml_1_0);
+        fmt_toml::Document::parse_with(input.as_bytes(), &options)
+            .map_err(|error| toml_err(py, fmt_toml::Error::Parse(error)))?;
+        Ok(TomlDocument {
+            source: input.to_string(),
+            strict_toml_1_0,
+        })
+    }
+
+    /// The current TOML source text (after any applied edits).
+    #[getter]
+    fn text(&self) -> String {
+        self.source.clone()
+    }
+
+    /// The document as Python values (dicts, lists, str, int, float,
+    /// bool and the four TOML datetime shapes).
+    fn value<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        let document = self.document().map_err(|e| Self::document_err(py, e))?;
+        let value = document
+            .to_value()
+            .map_err(|error| toml_engine_err(py, error))?;
+        toml_value_to_py(py, &value)
+    }
+
+    /// The root table as a Python dict.
+    fn root_table<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        let document = self.document().map_err(|e| Self::document_err(py, e))?;
+        let table = document
+            .root_table()
+            .map_err(|error| toml_engine_err(py, error))?;
+        toml_value_to_py(py, &fmt_toml::Value::Table(table))
+    }
+
+    /// The value at a TOML key path (`"server.port"`,
+    /// `"items.0.sku"`); None when the path does not resolve.
+    #[pyo3(signature = (path))]
+    fn get<'py>(&self, py: Python<'py>, path: &str) -> PyResult<Option<Bound<'py, PyAny>>> {
+        let document = self.document().map_err(|e| Self::document_err(py, e))?;
+        match document
+            .get(path)
+            .map_err(|error| toml_engine_err(py, error))?
+        {
+            Some(value) => Ok(Some(toml_value_to_py(py, &value)?)),
+            None => Ok(None),
+        }
+    }
+
+    /// The statement source map: one dict per key/value line, `[table]`
+    /// / `[[array-of-tables]]` header and comment, in source order
+    /// (`{"kind", "start", "end", "line", "column", "key", "key_start",
+    /// "key_end", "value_start", "value_end"}`). None when the engine
+    /// build recorded no source map.
+    fn sourcemap<'py>(&self, py: Python<'py>) -> PyResult<Option<Bound<'py, PyList>>> {
+        let document = self.document().map_err(|e| Self::document_err(py, e))?;
+        match document.sourcemap() {
+            Some(spans) => {
+                let list = PyList::empty(py);
+                for span in &spans {
+                    list.append(toml_span_to_py(py, span)?)?;
+                }
+                Ok(Some(list))
+            }
+            None => Ok(None),
+        }
+    }
+
+    /// The byte span `[start, end]` of the statement that defines the
+    /// node a TOML path resolves to; None when the path does not
+    /// resolve or the node has no statement of its own.
+    #[pyo3(signature = (path))]
+    fn span(&self, py: Python<'_>, path: &str) -> PyResult<Option<(usize, usize)>> {
+        let document = self.document().map_err(|e| Self::document_err(py, e))?;
+        Ok(document.span(path))
+    }
+
+    /// Canonical TOML emitted from the retained document.
+    fn to_toml_string(&self, py: Python<'_>) -> PyResult<String> {
+        let document = self.document().map_err(|e| Self::document_err(py, e))?;
+        document
+            .to_toml_string()
+            .map_err(|error| toml_engine_err(py, error))
+    }
+
+    /// The typed JSON spelling of the document.
+    fn to_json_string(&self, py: Python<'_>) -> PyResult<String> {
+        let document = self.document().map_err(|e| Self::document_err(py, e))?;
+        document
+            .to_json_string()
+            .map_err(|error| toml_engine_err(py, error))
+    }
+
+    /// The natural JSON spelling (real numbers, RFC 3339 datetimes,
+    /// non-finite floats as null).
+    fn to_json_natural_string(&self, py: Python<'_>) -> PyResult<String> {
+        let document = self.document().map_err(|e| Self::document_err(py, e))?;
+        document
+            .to_json_natural_string()
+            .map_err(|error| toml_engine_err(py, error))
+    }
+
+    /// The source bytes with only the applied edits rewritten (comments,
+    /// blank lines and formatting preserved).
+    fn emit_preserving(&self) -> String {
+        self.source.clone()
+    }
+
+    /// Format-preserving edit: replace the value at a TOML key path
+    /// with TOML value text (`"42"`, `"\"s\""`, `"[1, 2]"`).
+    fn set_value(&mut self, py: Python<'_>, path: &str, text: &str) -> PyResult<()> {
+        let mut document = self.document().map_err(|e| Self::document_err(py, e))?;
+        document
+            .set_value(path, text)
+            .map_err(|error| toml_engine_err(py, error))?;
+        self.rewrite(py, &document)
+    }
+
+    /// Set or insert `key` in the table `path` addresses (`""` = the
+    /// root table).
+    fn table_set(&mut self, py: Python<'_>, path: &str, key: &str, text: &str) -> PyResult<()> {
+        let mut document = self.document().map_err(|e| Self::document_err(py, e))?;
+        document
+            .table_set(path, key, text)
+            .map_err(|error| toml_engine_err(py, error))?;
+        self.rewrite(py, &document)
+    }
+
+    /// Remove `key` from the table `path` addresses.
+    fn table_remove(&mut self, py: Python<'_>, path: &str, key: &str) -> PyResult<()> {
+        let mut document = self.document().map_err(|e| Self::document_err(py, e))?;
+        document
+            .table_remove(path, key)
+            .map_err(|error| toml_engine_err(py, error))?;
+        self.rewrite(py, &document)
+    }
+
+    /// Append one element (TOML value text) to the array at `path`.
+    fn array_append(&mut self, py: Python<'_>, path: &str, text: &str) -> PyResult<()> {
+        let mut document = self.document().map_err(|e| Self::document_err(py, e))?;
+        document
+            .array_append(path, text)
+            .map_err(|error| toml_engine_err(py, error))?;
+        self.rewrite(py, &document)
+    }
+
+    /// Rename `key` in place in the table `table_path` addresses.
+    fn rename_key(
+        &mut self,
+        py: Python<'_>,
+        table_path: &str,
+        key: &str,
+        new_key: &str,
+    ) -> PyResult<()> {
+        let mut document = self.document().map_err(|e| Self::document_err(py, e))?;
+        document
+            .rename_key(table_path, key, new_key)
+            .map_err(|error| toml_engine_err(py, error))?;
+        self.rewrite(py, &document)
+    }
+
+    /// Remove a `[table]` / `[[array-of-tables]]` section and its
+    /// contents.
+    fn remove_table(&mut self, py: Python<'_>, path: &str) -> PyResult<()> {
+        let mut document = self.document().map_err(|e| Self::document_err(py, e))?;
+        document
+            .remove_table(path)
+            .map_err(|error| toml_engine_err(py, error))?;
+        self.rewrite(py, &document)
+    }
+
+    fn __repr__(&self) -> String {
+        "<moxml.TomlDocument>".to_string()
+    }
 }
 
 /// The extension's version string.
@@ -4266,6 +5384,11 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<Stylesheet>()?;
     m.add_class::<ExtensionFunction>()?;
     m.add_class::<RecordStreamResult>()?;
+    m.add_class::<JsonSchema>()?;
+    m.add_class::<TomlSchema>()?;
+    m.add_class::<YamlDocument>()?;
+    m.add_class::<YamlNode>()?;
+    m.add_class::<TomlDocument>()?;
     m.add_class::<Streaming>()?;
     m.add_class::<Reader>()?;
     m.add_class::<IterParse>()?;
@@ -4326,5 +5449,11 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(serialize_json, m)?)?;
     m.add_function(wrap_pyfunction!(parse_toml, m)?)?;
     m.add_function(wrap_pyfunction!(serialize_toml, m)?)?;
+    m.add_function(wrap_pyfunction!(engines, m)?)?;
+    m.add_function(wrap_pyfunction!(format_faces, m)?)?;
+    m.add_function(wrap_pyfunction!(parse_cbor, m)?)?;
+    m.add_function(wrap_pyfunction!(serialize_cbor, m)?)?;
+    m.add_function(wrap_pyfunction!(json_schema_validate, m)?)?;
+    m.add_function(wrap_pyfunction!(yaml_events, m)?)?;
     Ok(())
 }
