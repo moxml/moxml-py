@@ -596,7 +596,7 @@ dependencies = [
 
 [[package]]
 name = "moxml-py"
-version = "0.1.12"
+version = "0.1.13"
 dependencies = [
  "moxml",
  "pyo3",
