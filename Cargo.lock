@@ -1234,9 +1234,9 @@ checksum = "8c447be3a2abfa84b2d91680c56600bd6b2873866de27b36ec911be705e291da"
 
 [[package]]
 name = "teptris"
-version = "0.4.7"
+version = "0.4.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1abc5af9c0aa1e1eec5b87cac95b501da486dc91fa9994e307e8d3e3eaf9720f"
+checksum = "fc9dd8739a5ccd3356771eddbe459964627575fbf31f162aeed113ffd1a9d9b3"
 dependencies = [
  "cc",
 ]
