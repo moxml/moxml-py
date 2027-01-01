@@ -312,8 +312,10 @@ over yeptris and teptris):
   (a container root closes with a trailing newline); JSON object keys
   must be `str`, and datetime/date/time are rejected (`TypeError`, JSON
   has no date type).
-- `parse_toml(input)` / `serialize_toml(value)` — TOML over
-  `moxml::toml`. The four TOML datetime shapes map to
+- `parse_toml(input, *, strict_toml_1_0=False)` / `serialize_toml(value)`
+  — TOML over `moxml::toml`. `strict_toml_1_0=True` selects the strict
+  TOML 1.0 grammar (rejecting TOML 1.1-only constructs such as `\e`
+  escapes). The four TOML datetime shapes map to
   `datetime.datetime` (aware/naive), `datetime.date` and
   `datetime.time` (sub-microsecond digits truncate to microseconds);
   `serialize_toml` takes a top-level dict and accepts the same datetime
@@ -332,6 +334,74 @@ over yeptris and teptris):
   `line`/`column`. `offset` is `None` for YAML/TOML failures (those
   engines report line/column only).
 
+### Format faces: CBOR, JSON Schema, YAML document model and TOML document model
+
+The moxml-py#30 additions over moxml-rs 0.1.27 (the engine re-exports
+`moxml::yeptris` and `moxml::toml`; the engines own the format
+algorithms, the binding only shapes values and errors):
+
+- **CBOR (RFC 8949)** — `parse_cbor(bytes)` decodes one data item into
+  Python values; `serialize_cbor(value)` encodes one JSON-shaped value
+  through `yeptris::cbor::encode`. Malformed input raises `MoxmlError`
+  with the engine's byte `offset` (CBOR is binary: no line/column).
+  The Rust wrapper requests the default encoder options, not
+  `YEPTRIS_CBOR_CANONICAL`, so RFC 8949 §4.2.1 map ordering is not
+  applied — an explicit blocker (`moxml/moxml-rs#108`), reported by
+  `format_faces()`.
+- **JSON Schema 2020-12** — `JsonSchema(schema)` accepts a JSON/YAML
+  text or a Python dict; `validate(instance)` returns every violation
+  as a dict `{"code", "keyword", "path", "schema_path", "message",
+  "line", "col", "offset"}` (`[]` = valid) and `is_valid(instance)`
+  the boolean form. `json_schema_validate(instance, schema)` is the
+  one-call convenience form. `instance` may be text or a Python value.
+- **YAML document model** — `YamlDocument.parse(text)` keeps tags,
+  anchors/aliases, scalar styles, duplicate mapping pairs and every
+  document of the stream: `.document_count`, `.root(index=0)` and
+  `.roots()` return `YamlNode` snapshots (`.kind` is `"scalar"`,
+  `"sequence"`, `"mapping"` or `"alias"`; `.value`, `.tag`, `.anchor`,
+  `.style`, `.alias_target`, `.items()`, `.entries()`).
+- **YAML event stream** — `yaml_events(text)` returns the engine's
+  event list in stream order (document markers with `explicit`, anchors
+  and aliases, tags, scalar styles, 1-based start/end marks).
+- **TOML document model** — `TomlDocument.parse(source,
+  strict_toml_1_0=False)` retains the engine document: `.value()`,
+  `.root_table()`, `.get(path)` (`"server.port"`, `"items.0.sku"`),
+  `.sourcemap()` (one dict per key/value line, table header and
+  comment: `kind`, `start`, `end`, `line`, `column`, `key`,
+  `key_start`, `key_end`, `value_start`, `value_end`), `.span(path)`,
+  `.to_toml_string()`, `.to_json_string()`,
+  `.to_json_natural_string()`, `.emit_preserving()`, and the
+  format-preserving edits `.set_value`, `.table_set`, `.table_remove`,
+  `.array_append`, `.rename_key`, `.remove_table`.
+- **TOML ↔ JSON Schema 2020-12** — `TomlSchema(schema)` compiles a
+  JSON Schema (the teptris 2020-12 subset; tables→objects,
+  arrays-of-tables→arrays, datetimes→RFC 3339 strings) and
+  `.validate(toml)` returns violation dicts `{"path", "schema_path",
+  "message"}`; `.is_valid(toml)` is the boolean form.
+- **XSD introspection** — `XsdSchema` now also exposes
+  `.root_elements()`, `.target_namespace`, `.element_info(local)`,
+  `.element_model(local)`, `.element_model_at_path(path)`,
+  `.enumerations(type_name)` (the moxml-rs `xsd::Schema` introspection
+  surface: element/attribute descriptions, the ordered content-model
+  particle tree with cardinality, enumerations, documentation).
+- **Introspection of engines and faces** — `engines()` reports the
+  engine family (`leptris`, `yeptris`, `teptris`) with each engine's
+  own version string where its Rust crate exposes one and the formats
+  it owns; `format_faces()` is the machine-readable inventory of served
+  faces and blocked faces with the owning issue.
+
+#### Explicit blockers (recorded in `format_faces()`, never shimmed)
+
+| Face | Blocker |
+|---|---|
+| JSON duplicate-key rejection; JSON Lines | `moxml/moxml-rs#107` (no Rust validate face or JSONL at moxml-rs 0.1.27) |
+| CBOR canonical encode (RFC 8949 §4.2.1) | `moxml/moxml-rs#108` (`yeptris::cbor::encode` does not pass `YEPTRIS_CBOR_CANONICAL`) |
+| JSON-LD 1.1/1.2 processor | `moxml/moxml-rs#108` (leptris/reptirs#2) |
+| RDF dataset face | `moxml/moxml-rs#108` (leptris/reptirs#1–#2) |
+| Package face (ZIP/OOXML/ODF/EPUB) | `moxml/moxml-rs#109` (leptris/leptris#2689) |
+| Engine selection registry / capability manifests | `moxml/moxml-rs#106` |
+| Conformance corpus pin + report | `moxml/conformance#1–#2` (no format-face vectors or corpus tag yet) |
+
 ### Runtime capability report
 
 - `capabilities()` — the faces this binding serves, under the model's
@@ -342,11 +412,21 @@ over yeptris and teptris):
   `unified`, `yaml`, `json`, `toml`). The same key set is reported by
   every runtime.
 
+  The report delegates to moxml-rs's `capabilities::capabilities()`, so
+  the binding never keeps a second, divergent copy of the answers.
+  `engines()` and `format_faces()` report the engine family and the
+  format-face inventory (served + blocked with the owning issue).
+
 ### XSD files and schema sets
 
 - `XsdSchema.from_file(path)` compiles an XSD file (relative imports
   resolve against the file's directory); `XsdSchema.from_set(paths)`
   compiles a schema set whose documents merge into one schema.
+- `XsdSchema` introspection (moxml-rs `xsd::Schema`):
+  `.root_elements()`, `.target_namespace`, `.element_info(local)`,
+  `.element_model(local)`, `.element_model_at_path(path)`,
+  `.enumerations(type_name)`, `.declarations`, `.version`,
+  `.simple_valid(type_name, value)`.
 - `RelaxNgSchema.from_file(path)` compiles a RELAX NG schema file.
 
 ## Source spans and diagnostics
@@ -412,6 +492,14 @@ Cross-runtime feature matrix (moxml#922):
 | Streaming C14N + digest | `pipeline::Pipeline` | `Streaming.canonicalize` / `Streaming.digest` | `Moxml::Streaming` (#894) | gap |
 | HTML5 parse | `Document::parse_html` | `parse_html` | `Context#parse_html` | `parseHtml` (engine tier) |
 | YAML / JSON / TOML faces | `yaml::parse` / `json::parse` / `toml::parse` + serialize | `parse_yaml` / `parse_yaml_all` / `serialize_yaml`, `parse_json` / `serialize_json`, `parse_toml` / `serialize_toml` | gap | `parseYaml` / `parseYamlAll` / `serializeYaml`, `parseJson` / `serializeJson`, `parseToml` / `serializeToml` |
+| Format diagnostics | engine validate door (moxml-rs#107) | gap (moxml-rs#107) | gap | `validateFormat` / `isValidFormat` |
+| CBOR (RFC 8949) | `yeptris::cbor` re-export (moxml-rs#108) | `parse_cbor` / `serialize_cbor` (canonical encode blocked: moxml-rs#108) | gap | `parseCbor` / `parseCborAll` / `serializeCbor` / `serializeCborAll` |
+| JSON Schema 2020-12 | `yeptris::schema` re-export (moxml-rs#110) | `JsonSchema` / `json_schema_validate` | gap | `compileJsonSchema` / `JsonSchema` / `validateJsonSchema` |
+| YAML document model + events | `yaml::Document`; `yeptris::event::Puller` | `YamlDocument` / `YamlNode` / `yaml_events` | gap | `parseYamlEvents`; `eachYamlDocument` / `parseYamlAllAsync` |
+| TOML document model | `toml::Document` (`sourcemap` / `span` / edits) | `TomlDocument` | gap | `parseTomlDocument` / `TomlDocument` / `validateToml` |
+| TOML ↔ JSON Schema | `teptris::schema::Schema` | `TomlSchema` | gap | `compileTomlSchema` / `TomlSchema` |
+| XSD introspection | `xsd::Schema::{root_elements, element_info, element_model, enumerations}` | same on `XsdSchema` | gap | gap |
+| Engine / format introspection | `capabilities()`; `engines()`/`format_faces()` (binding) | `engines()` / `format_faces()` | `Adapter.capabilities` | `engineVersions()` / `formatFaces()` |
 | Source spans | `Document::node_span` etc. | `Document.node_span` etc. | gap (`source_spans: false`) | gap |
 | Parse error positions | `Error::line_column` | `MoxmlError.line` / `.column` / `.offset` | `ParseError#line` etc. | `ParseError.line` / `.column` / `.offset` |
 | Recover diagnostics | `ParseDiagnostic` | gap | `parse_diagnostics` | gap |
