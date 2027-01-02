@@ -3793,6 +3793,22 @@ fn toml_value_to_py<'py>(py: Python<'py>, value: &fmt_toml::Value) -> PyResult<B
         fmt_toml::Value::String(text) => Ok(PyString::new(py, text).into_any()),
         fmt_toml::Value::Integer(number) => Ok((*number).into_bound_py_any(py)?),
         fmt_toml::Value::Float(number) => Ok(PyFloat::new(py, *number).into_any()),
+        // teptris 0.4.13 carries arbitrary-precision and BigDecimal numbers
+        // as a verbatim lexeme (teptris-rs#127; parsing never yields it).
+        // Project like moxml-rs's unified model: i64/u64 as int, then f64,
+        // otherwise the lexeme as str.
+        fmt_toml::Value::RawNumber(lexeme) => {
+            let cleaned = lexeme.replace('_', "");
+            if let Ok(number) = cleaned.parse::<i64>() {
+                Ok(number.into_bound_py_any(py)?)
+            } else if let Ok(number) = cleaned.parse::<u64>() {
+                Ok(number.into_bound_py_any(py)?)
+            } else if let Ok(number) = cleaned.parse::<f64>() {
+                Ok(PyFloat::new(py, number).into_any())
+            } else {
+                Ok(PyString::new(py, lexeme).into_any())
+            }
+        }
         fmt_toml::Value::Boolean(flag) => Ok(PyBool::new(py, *flag).to_owned().into_any()),
         fmt_toml::Value::Datetime(datetime) => toml_datetime_to_py(py, datetime),
         fmt_toml::Value::Array(items) => {
@@ -6009,6 +6025,7 @@ impl TomlDocument {
         let document = self.document().map_err(|e| Self::document_err(py, e))?;
         let options = fmt_toml::EmitOptions {
             string_style: style,
+            ..fmt_toml::EmitOptions::default()
         };
         fmt_toml::document_to_string(&document, &options).map_err(|e| toml_engine_err(py, e))
     }

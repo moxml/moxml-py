@@ -377,7 +377,7 @@ over yeptris and teptris):
 
 ### Format faces: strict JSON, JSON Lines, YAML/TOML document models, CBOR, JSON Schema, introspection, DTD and engine registry
 
-The moxml-py#30 faces over **moxml-rs 0.1.30** (`moxml::formats`
+The moxml-py#30 faces over **moxml-rs 0.1.31** (`moxml::formats`
 (`moxml::json` / `moxml::yaml` / `moxml::toml`), `moxml::cbor`,
 `moxml::jsonschema`, `moxml::toml_schema`, `moxml::introspection`,
 `moxml::dtd`, `moxml::engine_registry`); the engines own the format
