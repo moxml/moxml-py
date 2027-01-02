@@ -165,12 +165,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "be95d4a884358a21a199689323c29e9256b4a1b315e22f183d155422041d3a9a"
 
 [[package]]
-name = "core_detect"
-version = "1.0.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7f8f80099a98041a3d1622845c271458a2d73e688351bf3cb999266764b81d48"
-
-[[package]]
 name = "cpubits"
 version = "0.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -370,16 +364,11 @@ dependencies = [
 
 [[package]]
 name = "encoding_rs"
-version = "0.8.44"
+version = "0.8.35"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "89253175e704ab869b04f9db224d38630e0211a53841a79181deae0889e169f5"
+checksum = "75030f3c4f45dafd7586dd6780965a8c7e8e285a5ecb86713e63a79c5b2766f3"
 dependencies = [
  "cfg-if",
- "core_detect",
- "multiversion_no_op",
- "rustversion",
- "scopeguard",
- "simdutf8",
 ]
 
 [[package]]
@@ -607,9 +596,9 @@ dependencies = [
 
 [[package]]
 name = "leptris"
-version = "1.10.44"
+version = "1.10.48"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5c16d7cd097db4ce10c97a5067545094681b00ff0021081499cc56c7a9e3683f"
+checksum = "6aa455271d4403531fed7736ee8713a1fabc6e4f7d52c416d051ca46e71fcfa4"
 dependencies = [
  "cc",
  "js-sys",
@@ -688,9 +677,9 @@ dependencies = [
 
 [[package]]
 name = "moxml"
-version = "0.1.32"
+version = "0.7.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7474cc18a647e3823f5def659c98d7f480a057189b64f0696d9ecfd1971c7cc1"
+checksum = "5d8cda64a078604e20202089b3521d9b8c94d2234cc37298213d86e201037b8d"
 dependencies = [
  "aes",
  "aes-gcm",
@@ -722,18 +711,12 @@ dependencies = [
 
 [[package]]
 name = "moxml-py"
-version = "0.1.15"
+version = "0.7.0"
 dependencies = [
  "moxml",
  "pyo3",
  "serde_json",
 ]
-
-[[package]]
-name = "multiversion_no_op"
-version = "1.0.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "743fb55ba31b18fb1ecef6bdc9aa2743314978ac084044301a7eee33fb99a20d"
 
 [[package]]
 name = "num-bigint-dig"
@@ -1104,12 +1087,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cf54715a573b99ac80df0bc206da022bcd442c974952c7b9720069370852e21f"
 
 [[package]]
-name = "scopeguard"
-version = "1.2.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "94143f37725109f92c262ed2cf5e59bce7498c01bcc1502d7b9afe439a4e9f49"
-
-[[package]]
 name = "sec1"
 version = "0.7.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1279,12 +1256,6 @@ dependencies = [
  "digest 0.11.3",
  "rand_core 0.10.1",
 ]
-
-[[package]]
-name = "simdutf8"
-version = "0.1.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e3a9fe34e3e7a50316060351f37187a3f546bce95496156754b601a5fa71b76e"
 
 [[package]]
 name = "slab"
