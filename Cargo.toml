@@ -1,6 +1,6 @@
 [package]
 name = "moxml-py"
-version = "0.1.14"
+version = "0.1.15"
 edition = "2021"
 rust-version = "1.85"
 license = "MIT"
@@ -17,8 +17,10 @@ crate-type = ["cdylib"]
 # The model lives in moxml-rs (crates.io): one implementation, bound
 # per language. The wasm-bindings feature is off — this is a native
 # extension, not a wasm target; the strict wildcard admission face
-# needs quick-xml, which moxml-rs now gates behind strict-admission.
-moxml = { version = "0.1.29", default-features = false, features = ["strict-admission"] }
+# native extension, not a wasm target; the strict wildcard admission face
+# needs quick-xml, which moxml-rs now gates behind strict-admission; the
+# XML Signature verification face is gated behind crypto.
+moxml = { version = "0.1.32", default-features = false, features = ["strict-admission", "crypto"] }
 pyo3 = { version = "0.30", features = ["extension-module", "abi3-py310"] }
 serde_json = "1"
 
